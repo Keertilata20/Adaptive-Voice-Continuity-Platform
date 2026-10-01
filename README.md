@@ -10,4 +10,4 @@ A continuity layer over a conventional WebRTC voice system that monitors real-ti
 -	To implement the mode-switching logic as a pluggable decision-engine interface (getMode(networkStats) → LIVE | ASYNC), so that alternative transition policies can be substituted without modifying the rest of the platform.
 -	To implement at least three transition-policy variants behind this interface — a naive instantaneous threshold, a DAM-style hysteresis policy, and a trend-based policy — with a fourth variant (thresholds retuned on self-collected real network traces) attempted only if the schedule allows.
 -	To build a reproducible, scriptable network-degradation test harness, freeze the completed platform as an experimental instrument, and use it to compare the implemented policy variants on unnecessary switching, transition latency, delivery delay, and stability, under identical conditions.
--	To collect an informal, time-boxed, secondary indication of perceived conversational continuity from a small pilot group, explicitly treated as indicative bonus evidence rather than a statistically powered study.
+
