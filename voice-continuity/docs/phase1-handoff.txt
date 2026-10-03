@@ -1,33 +1,66 @@
-ADAPTIVE VOICE CONTINUITY PLATFORM - PHASE 1 HANDOFF
-=====================================================
-Tag: phase1-baseline
-Status: confirmed working. Two browser windows on localhost connect over
-WebRTC and audio is heard both ways.
-Tested on: Windows, Node v24.14.1, Brave (Chromium-based).
-
-NOTE ON CODE STYLE
-The code was written for Node 11 (var, no ?. or ??, ws pinned to 7.5.9).
-That constraint no longer applies. Phase 2 may use modern JS, and ws can
-be upgraded in a separate, retested commit.
+ADAPTIVE VOICE CONTINUITY PLATFORM - PHASE 1 HANDOFF (UPDATED)
+===============================================================
+Updated: 2026-10-03
+Tags:    phase1-baseline  (plain two-window call on localhost)
+         phase1-phone-ok  (phone joins live call via Cloudflare quick tunnel)
+Status:  PHASE 1 COMPLETE AND CHECKPOINTED.
+Tested on: Windows, Node v24.14.1, Brave (Chromium-based) on the laptop,
+           phone: AI+ Nova 2 5G / Android 16 / Brave (Chromium-based)
+           (diagnostic UA reported Chrome/153)
 
 SCOPE REMINDER
 No adaptation logic exists yet. The server only relays messages. There is
-no mode logic, no policy code, no network monitoring anywhere in this tag.
+no mode logic, no policy code and no network monitoring anywhere in these
+tags. The diagnostics in client/app.js are debugging aids, not a monitor.
+
+NOTE ON CODE STYLE
+The Phase 1 code keeps Node 11 style (var, no ?. or ??). That constraint no
+longer applies (Node 24 in use). Phase 2 may use modern JS.
+ws dependency: ws dependency: 7.5.9. package.json was showing as
+modified in git after the first commit; confirm what changed and that it
+is committed. ws 7.x and 8.x both work with the current server code.
 
 
-1. FOLDER STRUCTURE
+1. TEST RECORD
+--------------
+Passed:
+  - Two browser windows on http://localhost:3000, two-way audio.
+  - Cloudflare quick tunnel started; two browser windows through the
+    https://...trycloudflare.com URL, two-way audio.
+  - Physical phone through the same tunnel URL over HTTPS/WSS: ICE reached
+    connected, inbound audio packets received, two-way audio.
+  - Phone test was on the SAME Wi-Fi network as the laptop.
+Candidate types seen on the phone test (from the log):
+  host udp / host tcp / srflx udp
+Selected media path line from the log:
+  Media path: local host udp 2409:40e4:201a:ddc8::20  <->  remote host udp 2409:40e4:201a:ddc8:e5c6:a4a5:50f0:ea3
+
+NOT tested:
+  - Phone on mobile data, or laptop and phone on different networks.
+  - Any network with client/AP isolation.
+  - iPhone/Safari (unless that was the device used above).
+  - Calls lasting more than a few minutes; screen lock; app backgrounding.
+
+
+2. FOLDER STRUCTURE
 -------------------
-voice-continuity/
-  package.json            dependency: ws 7.5.9; script: npm start
-  package-lock.json
-  .gitignore
-  docs/phase1-handoff.txt this file
-  server/server.js        static file server + WebSocket signaling relay
-  client/index.html       page: room input, Join/Hang up, status, log
-  client/app.js           WebRTC + signaling client (one IIFE)
+Adaptive-Voice-Continuity-Platform/      VS Code workspace / repo root
+  README.md
+  voice-continuity/
+    package.json            dependency: ws; script: npm start
+    package-lock.json
+    .gitignore
+    docs/phase1-handoff.txt this file
+    server/server.js        static file server + WebSocket signaling relay
+                            + ping/pong heartbeat
+    client/index.html       page: room input, Join/Hang up, status, log
+    client/app.js           WebRTC + signaling client + ICE diagnostics
+    node_modules/           ignored by git
+
+All commands below are run from voice-continuity/.
 
 
-2. WHAT EACH FILE DOES
+3. WHAT EACH FILE DOES
 ----------------------
 server/server.js
   - http server serving client/ (path-traversal checked, Cache-Control:
@@ -35,27 +68,47 @@ server/server.js
   - WebSocket server (ws) attached to the same http server and port.
   - In-memory rooms: Map of roomId -> array of sockets, max 2 peers.
   - Relays offer / answer / candidate to the other peer in the room.
+  - Heartbeat: every 25 s (HEARTBEAT_MS) pings every client; a client that
+    did not answer the previous ping is terminate()d, which fires 'close',
+    runs leaveRoom() and sends 'peer-left' to the other peer.
   - Contains no policy or mode logic.
   - Port: process.env.PORT or 3000.
 
 client/index.html
   - Room name input, Join and Hang up buttons, status line, log panel,
-    hidden <audio autoplay> element for remote audio.
+    hidden <audio autoplay> element for remote audio. Unchanged since the
+    baseline.
 
 client/app.js
-  - join(): getUserMedia (audio only), opens WebSocket, sends join.
-  - createPeer(): new RTCPeerConnection({iceServers: []}), adds local
-    tracks, wires onicecandidate / ontrack / onconnectionstatechange.
+  - join(): logs page origin, secure-context flag and user agent; checks
+    navigator.mediaDevices exists (it does not on a non-secure page);
+    getUserMedia (audio only); opens the WebSocket; sends join.
+  - WebSocket scheme follows the page: wss:// on https pages, ws:// on
+    http. This is required because an https page cannot open ws://.
+  - createPeer(): new RTCPeerConnection({iceServers: ICE_SERVERS}) where
+    ICE_SERVERS is one public STUN server (stun:stun.l.google.com:19302).
+    There is NO TURN server. Adds local tracks and wires onicecandidate,
+    ontrack, oniceconnectionstatechange, onconnectionstatechange.
   - startOffer / handleOffer / handleAnswer / handleCandidate: standard
     offer/answer. ICE candidates that arrive before the remote SDP are
     queued, then flushed.
-  - closePeer() tears down the connection; cleanup() also stops the mic
-    and closes the WebSocket.
   - Offerer role: the peer who was already waiting creates the offer.
+  - closePeer() tears down the connection and clears diagnostic timers;
+    cleanup() also stops the mic and closes the WebSocket.
+  - Diagnostics (debug only, to be replaced by monitor.js in Phase 2):
+      * logs every local and remote ICE candidate (type, protocol,
+        address; .local names flagged as mDNS) and counts per type
+      * logs ICE state and connection state changes
+      * on 'connected': logSelectedPair() reads getStats and logs the
+        selected local/remote candidate pair
+      * 4 s after connect: logs inbound audio bytes/packets, and flags
+        NO MEDIA ARRIVING if zero
+      * 15 s without a connection: logs a WARNING with candidate counts;
+        on 'failed': logs a FAILED line with the same summary
 
 
-3. SIGNALING MESSAGE TYPES (JSON over WebSocket)
-------------------------------------------------
+4. SIGNALING MESSAGE TYPES (JSON over WebSocket) - UNCHANGED
+-------------------------------------------------------------
 Client -> server
   {type:'join', room:'<string, 1-64 chars>'}
   {type:'offer', sdp:<RTCSessionDescription>}      relayed to other peer
@@ -66,16 +119,21 @@ Server -> client
   {type:'joined', peers:<number already present>}  reply to join
   {type:'peer-joined'}   sent to the waiting peer; it must create the offer
   {type:'offer'|'answer'|'candidate', ...}         relayed unchanged
-  {type:'peer-left'}     the other peer disconnected or hung up
+  {type:'peer-left'}     the other peer disconnected, hung up, or timed
+                         out on the heartbeat
   {type:'room-full'}     third peer rejected
   {type:'error', message:'<string>'}               e.g. invalid room name
+
+WebSocket protocol-level ping/pong frames are used for the heartbeat; they
+are not JSON messages and browsers answer them automatically.
 
 The server only relays types in RELAY_TYPES = offer, answer, candidate.
 Any new control message type must be added there.
 
 
-4. HOW TO RUN
+5. HOW TO RUN
 -------------
+Local, two windows:
   cd voice-continuity
   npm install
   npm start
@@ -84,30 +142,54 @@ Any new control message type must be added there.
   Join in each. Expect "Live call connected". Port busy:
   $env:PORT=3001; npm start    (PowerShell)
 
+Phone / HTTPS via Cloudflare quick tunnel:
+  One-time install (new terminal afterwards so PATH refreshes):
+    winget install --id Cloudflare.cloudflared
+    cloudflared --version
+  Each session, second terminal while npm start is running:
+    cloudflared tunnel --url http://localhost:3000
+  -> prints https://<random-words>.trycloudflare.com (changes every run).
+  Open that URL on the phone, use the same room name, tap Join, allow mic.
+  If the tunnel will not connect, retry with: --protocol http2
+  Quick tunnels refuse to start if a config.yaml exists in .cloudflared.
+  Quick tunnel limits: 200 in-flight requests, no Server-Sent Events.
+  Use a hard-to-guess room name while the tunnel is up, and stop the tunnel
+  (Ctrl+C) when finished: the URL is public and the server has no auth.
+  Recommended order: first test the tunnel URL in two laptop windows, then
+  add the phone. That separates tunnel problems from media-path problems.
 
-5. KNOWN LIMITATIONS
+
+6. KNOWN LIMITATIONS
 --------------------
-  - Localhost only. No STUN/TURN (iceServers is empty on purpose). Will not
-    necessarily work across different networks.
-  - Phone client NOT done. Phones need HTTPS for the microphone;
-    http://<laptop-ip>:3000 will not work. Decision pending: self-signed
-    cert on LAN vs. a tunnel (e.g. Cloudflare quick tunnel).
+  - Media path is only proven on the same Wi-Fi. The tunnel carries HTTP and
+    WebSocket (page + signaling) only; WebRTC audio is UDP, direct between
+    devices. There is no TURN relay, so networks that block a direct path
+    (client/AP isolation, strict NAT, carrier NAT on mobile data) can fail.
+    Live audio failing on such a network is the situation the async path
+    exists for, but the Phase 2 async path itself must still reach the
+    server over HTTP through the tunnel.
+  - STUN uses Google's public server. It is an external dependency and not
+    needed on the same LAN.
+  - Tunnel URL changes every run and is public; no authentication.
   - No reconnect / ICE restart. A disconnected peer connection just shows
     "Disconnected" or "Connection failed".
-  - Rooms are in memory; no auth; no heartbeat/ping, so dead sockets can
-    linger until TCP notices.
+  - Rooms are in memory. The heartbeat now detects dead sockets within about
+    two intervals (~50 s), not instantly.
   - Two peers per room only (by design; group calls are out of scope).
   - Same mic in two windows on one machine gives echo; headphones needed.
+    Phone and laptop close together will also feed back.
   - Use two side-by-side windows, not background tabs: browsers throttle
-    background tabs and that will distort stats polling.
-  - On localhost, RTT is ~0 and loss is 0, so getStats will show nothing
-    interesting until degradation is injected (see section 7).
+    background tabs and that will distort stats polling. Phones suspend
+    audio on screen lock.
+  - Brave's WebRTC IP handling setting can hide LAN addresses and break
+    same-Wi-Fi calls if set to public-interface-only.
   - app.js state (pc, ws, localStream, send) is private to one IIFE and
     has no module structure yet.
-  - ws 7.5.9 is old. Upgrade as a separate commit after retesting.
+  - The diagnostic getStats code in app.js is throwaway debugging and is
+    not the Network Quality Monitor.
 
 
-6. WHAT PHASE 2 NEEDS TO HOOK INTO
+7. WHAT PHASE 2 NEEDS TO HOOK INTO
 ----------------------------------
 Phase 2 per synopsis: Network Quality Monitor, pluggable Decision Engine,
 async path (record -> chunk -> retry -> store -> push), Unified UI, P1.
@@ -119,12 +201,16 @@ Existing hook points
   - Useful stats: remote-inbound-rtp (roundTripTime, fractionLost, jitter)
     and the active candidate-pair (currentRoundTripTime). remote-inbound-rtp
     only appears after RTCP reports arrive, a few seconds after connect.
+    logSelectedPair() and the 4 s audio check already show how getStats is
+    read, and should be removed or moved when monitor.js exists.
   - app.js setStatus(): the persistent status line becomes the Unified UI
     status indicator (live / reconnecting / delivering).
   - server.js RELAY_TYPES + relay branch: the existing control channel. Any
     new peer-to-peer control messages (e.g. mode announcements) go here.
   - server.js http handler: async endpoints (upload chunk, fetch, status)
     get added here or via a small router/Express (decision for Phase 2).
+    They must work through the HTTPS tunnel, since the phone reaches the
+    server only that way.
 
 Proposed Phase 2 layout (NOT built yet)
   client/app.js              call + UI wiring only
@@ -145,11 +231,11 @@ Rules to keep
 Open design decisions for Phase 2 (need an answer, not a guess)
   - Does each peer decide its own mode, or is mode agreed between peers?
   - Async audio format: MediaRecorder gives webm/opus in Chromium but a
-    different container on iOS Safari. Matters once the phone is in play.
+    different container on iOS Safari. Matters if the phone is an iPhone.
   - Express vs. plain http for the async REST endpoints.
 
 
-7. RISKS TO RESOLVE BEFORE PHASE 5 (EVALUATION)
+8. RISKS TO RESOLVE BEFORE PHASE 5 (EVALUATION)
 -----------------------------------------------
   - Browser DevTools network throttling, as far as I know, does not shape
     WebRTC's UDP media. It affects HTTP/WebSocket. The synopsis lists it
@@ -158,6 +244,10 @@ Open design decisions for Phase 2 (need an answer, not a guess)
     evaluate: a Windows packet-shaping tool (e.g. Clumsy), a Linux VM, or
     an application-level degradation hook in the test harness. Decide
     early; the harness design depends on it.
+  - The tunnel adds its own latency and variability to HTTP/WebSocket and
+    therefore to the async path. Evaluation runs that measure delivery
+    delay should be done on localhost or a LAN, not through the tunnel,
+    or the tunnel's behaviour will be mixed into the policy results.
   - Use one browser and version for all evaluation runs and record it
     (currently Brave on Windows). Test once in plain Chrome before the
     final runs.
