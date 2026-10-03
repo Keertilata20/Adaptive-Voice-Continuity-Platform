@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voice Continuity - Phase 1 baseline</title>
+  <style>
+    body { font-family: system-ui, Segoe UI, Arial, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.3rem; }
+    .row { display: flex; gap: .5rem; margin: .75rem 0; }
+    input { flex: 1; padding: .5rem; font-size: 1rem; }
+    button { padding: .5rem 1rem; font-size: 1rem; cursor: pointer; }
+    #status { padding: .6rem .8rem; background: #eef; border-radius: 6px; font-weight: 600; }
+    #log { background: #111; color: #9f9; padding: .75rem; height: 260px; overflow-y: auto; font-size: .85rem; white-space: pre-wrap; border-radius: 6px; }
+    .note { color: #a00; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <h1>Adaptive Voice Continuity - Phase 1 (plain WebRTC call)</h1>
+  <p class="note">Use headphones, otherwise the two tabs will feed back into each other.</p>
+
+  <div class="row">
+    <input id="room" type="text" value="test" placeholder="Room name">
+    <button id="joinBtn">Join</button>
+    <button id="hangupBtn" disabled>Hang up</button>
+  </div>
+
+  <div id="status">Not connected</div>
+  <h3>Log</h3>
+  <div id="log"></div>
+
+  <audio id="remoteAudio" autoplay></audio>
+  <script src="app.js"></script>
+</body>
+</html>

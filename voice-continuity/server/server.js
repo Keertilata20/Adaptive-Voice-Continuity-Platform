@@ -1,0 +1,150 @@
+'use strict';
+
+// Phase 1: static file server + WebSocket signaling relay.
+// No adaptation logic. The server only pairs two peers in a room and
+// forwards offer / answer / ICE candidate messages between them.
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const WebSocket = require('ws');
+
+const PORT = process.env.PORT || 3000;
+const CLIENT_DIR = path.join(__dirname, '..', 'client');
+const MAX_PEERS = 2;
+const RELAY_TYPES = ['offer', 'answer', 'candidate'];
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon'
+};
+
+// ---------- Static file server ----------
+
+const httpServer = http.createServer(function (req, res) {
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent(req.url.split('?')[0]);
+  } catch (e) {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    res.end('Bad request');
+    return;
+  }
+  if (urlPath === '/') urlPath = '/index.html';
+
+  const filePath = path.normalize(path.join(CLIENT_DIR, urlPath));
+  if (filePath.indexOf(CLIENT_DIR) !== 0) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('Forbidden');
+    return;
+  }
+
+  fs.readFile(filePath, function (err, data) {
+    if (err) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+      'Cache-Control': 'no-store'
+    });
+    res.end(data);
+  });
+});
+
+// ---------- WebSocket signaling ----------
+
+const wss = new WebSocket.Server({ server: httpServer });
+const rooms = new Map(); // roomId -> array of ws (max 2)
+
+function sendJson(ws, obj) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+function otherPeer(ws) {
+  const peers = rooms.get(ws.room) || [];
+  for (let i = 0; i < peers.length; i++) {
+    if (peers[i] !== ws) return peers[i];
+  }
+  return null;
+}
+
+function leaveRoom(ws) {
+  if (!ws.room) return;
+  const roomId = ws.room;
+  const peers = rooms.get(roomId) || [];
+  const remaining = peers.filter(function (p) { return p !== ws; });
+
+  if (remaining.length === 0) {
+    rooms.delete(roomId);
+  } else {
+    rooms.set(roomId, remaining);
+  }
+  ws.room = null;
+
+  console.log('[room ' + roomId + '] peer left (' + remaining.length + '/' + MAX_PEERS + ')');
+  remaining.forEach(function (p) { sendJson(p, { type: 'peer-left' }); });
+}
+
+wss.on('connection', function (ws) {
+  ws.room = null;
+
+  ws.on('message', function (raw) {
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch (e) {
+      return; // ignore malformed messages
+    }
+    if (!msg || typeof msg.type !== 'string') return;
+
+    if (msg.type === 'join') {
+      if (ws.room) return; // already in a room
+      const roomId = typeof msg.room === 'string' ? msg.room.trim() : '';
+      if (!roomId || roomId.length > 64) {
+        sendJson(ws, { type: 'error', message: 'Invalid room name' });
+        return;
+      }
+      const peers = rooms.get(roomId) || [];
+      if (peers.length >= MAX_PEERS) {
+        sendJson(ws, { type: 'room-full' });
+        return;
+      }
+
+      peers.push(ws);
+      rooms.set(roomId, peers);
+      ws.room = roomId;
+      console.log('[room ' + roomId + '] peer joined (' + peers.length + '/' + MAX_PEERS + ')');
+
+      sendJson(ws, { type: 'joined', peers: peers.length - 1 });
+
+      // The peer who was already waiting is told to create the offer.
+      if (peers.length === 2) {
+        const waiting = peers[0];
+        sendJson(waiting, { type: 'peer-joined' });
+      }
+      return;
+    }
+
+    if (RELAY_TYPES.indexOf(msg.type) !== -1) {
+      if (!ws.room) return;
+      const target = otherPeer(ws);
+      if (target) sendJson(target, msg);
+      return;
+    }
+  });
+
+  ws.on('close', function () { leaveRoom(ws); });
+  ws.on('error', function (err) { console.log('WebSocket error: ' + err.message); });
+});
+
+httpServer.listen(PORT, function () {
+  console.log('Signaling + static server running at http://localhost:' + PORT);
+});
