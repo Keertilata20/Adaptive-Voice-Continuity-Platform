@@ -3,6 +3,7 @@
 // Phase 1: static file server + WebSocket signaling relay.
 // No adaptation logic. The server only pairs two peers in a room and
 // forwards offer / answer / ICE candidate messages between them.
+// Tunnel build: adds a ping/pong heartbeat so dead or idle sockets are detected.
 
 const http = require('http');
 const fs = require('fs');
@@ -13,6 +14,7 @@ const PORT = process.env.PORT || 3000;
 const CLIENT_DIR = path.join(__dirname, '..', 'client');
 const MAX_PEERS = 2;
 const RELAY_TYPES = ['offer', 'answer', 'candidate'];
+const HEARTBEAT_MS = 25000;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -95,6 +97,9 @@ function leaveRoom(ws) {
 
 wss.on('connection', function (ws) {
   ws.room = null;
+  ws.isAlive = true;
+
+  ws.on('pong', function () { ws.isAlive = true; });
 
   ws.on('message', function (raw) {
     let msg;
@@ -144,6 +149,21 @@ wss.on('connection', function (ws) {
   ws.on('close', function () { leaveRoom(ws); });
   ws.on('error', function (err) { console.log('WebSocket error: ' + err.message); });
 });
+
+// Heartbeat: ping every client; terminate any that did not answer the last ping.
+// terminate() fires 'close', which runs leaveRoom() and notifies the other peer.
+const heartbeat = setInterval(function () {
+  wss.clients.forEach(function (ws) {
+    if (ws.isAlive === false) {
+      ws.terminate();
+      return;
+    }
+    ws.isAlive = false;
+    try { ws.ping(); } catch (e) { /* socket closing; ignore */ }
+  });
+}, HEARTBEAT_MS);
+
+wss.on('close', function () { clearInterval(heartbeat); });
 
 httpServer.listen(PORT, function () {
   console.log('Signaling + static server running at http://localhost:' + PORT);

@@ -1,7 +1,14 @@
 (function () {
   'use strict';
 
-  // Phase 1: plain live WebRTC audio call. No network monitoring, no modes.
+  // Phase 1 (tunnel build): plain live WebRTC audio call.
+  // Added: STUN server, ICE / media-path diagnostics, secure-context check.
+  // Still no network monitoring, no modes, no policy logic.
+  // The diagnostics below are for debugging only; Phase 2's monitor.js replaces them.
+
+  var ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }];
+  var ICE_STALL_WARN_MS = 15000;
+  var AUDIO_CHECK_MS = 4000;
 
   var roomInput = document.getElementById('room');
   var joinBtn = document.getElementById('joinBtn');
@@ -15,6 +22,9 @@
   var localStream = null;
   var remoteDescSet = false;
   var pendingCandidates = [];
+  var iceStallTimer = null;
+  var audioCheckTimer = null;
+  var candCount = { local: {}, remote: {} };
 
   function log(msg) {
     var t = new Date().toLocaleTimeString();
@@ -32,25 +42,120 @@
     }
   }
 
+  // ---------- Diagnostics helpers ----------
+
+  // Candidate string: "candidate:1 1 udp 2122260223 192.168.1.5 54321 typ host ..."
+  function parseCandidate(str) {
+    var p = (str || '').split(' ');
+    var ti = p.indexOf('typ');
+    return {
+      protocol: p[2] || '?',
+      address: p[4] || '?',
+      type: ti !== -1 ? p[ti + 1] : '?'
+    };
+  }
+
+  function describeCandidate(str) {
+    var c = parseCandidate(str);
+    var where = /\.local$/.test(c.address) ? c.address + ' (mDNS name)' : c.address;
+    return c.type + ' ' + c.protocol + ' ' + where;
+  }
+
+  function countCandidate(side, type) {
+    candCount[side][type] = (candCount[side][type] || 0) + 1;
+  }
+
+  function summarize(side) {
+    var keys = Object.keys(candCount[side]);
+    if (keys.length === 0) return 'none';
+    return keys.map(function (k) { return k + '=' + candCount[side][k]; }).join(' ');
+  }
+
+  function statLabel(c) {
+    if (!c) return '?';
+    return (c.candidateType || '?') + ' ' + (c.protocol || '') + ' ' + (c.address || c.ip || '(address hidden)');
+  }
+
+  async function logSelectedPair(conn) {
+    try {
+      var stats = await conn.getStats();
+      var byId = {};
+      stats.forEach(function (rep) { byId[rep.id] = rep; });
+
+      var pair = null;
+      stats.forEach(function (rep) {
+        if (rep.type === 'transport' && rep.selectedCandidatePairId) {
+          pair = byId[rep.selectedCandidatePairId];
+        }
+      });
+      if (!pair) {
+        stats.forEach(function (rep) {
+          if (!pair && rep.type === 'candidate-pair' && rep.nominated && rep.state === 'succeeded') {
+            pair = rep;
+          }
+        });
+      }
+      if (!pair) {
+        log('Media path: selected pair not found in stats');
+        return;
+      }
+      log('Media path: local ' + statLabel(byId[pair.localCandidateId]) +
+          '  <->  remote ' + statLabel(byId[pair.remoteCandidateId]));
+    } catch (err) {
+      log('Media path check failed: ' + err.message);
+    }
+  }
+
+  function scheduleAudioCheck(conn) {
+    clearTimeout(audioCheckTimer);
+    audioCheckTimer = setTimeout(async function () {
+      if (pc !== conn) return;
+      try {
+        var stats = await conn.getStats();
+        var bytes = 0;
+        var packets = 0;
+        stats.forEach(function (rep) {
+          if (rep.type === 'inbound-rtp' && (rep.kind === 'audio' || rep.mediaType === 'audio')) {
+            bytes += rep.bytesReceived || 0;
+            packets += rep.packetsReceived || 0;
+          }
+        });
+        log('Inbound audio after ' + (AUDIO_CHECK_MS / 1000) + ' s: ' + bytes + ' bytes, ' +
+            packets + ' packets' + (bytes === 0 ? '  <-- NO MEDIA ARRIVING' : ''));
+      } catch (err) {
+        log('Audio check failed: ' + err.message);
+      }
+    }, AUDIO_CHECK_MS);
+  }
+
+  function pathHint(conn) {
+    return 'connection=' + conn.connectionState + ', ICE=' + conn.iceConnectionState +
+      '. Local candidates: ' + summarize('local') + '. Remote candidates: ' + summarize('remote') +
+      '. If both sides logged offer/answer, signaling worked and this is a network-path problem.';
+  }
+
   // ---------- Peer connection ----------
 
   function closePeer() {
+    clearTimeout(iceStallTimer);
+    clearTimeout(audioCheckTimer);
     if (pc) {
       pc.onicecandidate = null;
       pc.ontrack = null;
       pc.onconnectionstatechange = null;
+      pc.oniceconnectionstatechange = null;
       pc.close();
       pc = null;
     }
     remoteAudio.srcObject = null;
     remoteDescSet = false;
     pendingCandidates = [];
+    candCount = { local: {}, remote: {} };
   }
 
   function createPeer() {
     closePeer();
-    // No STUN/TURN: host candidates are enough for two tabs on one machine.
-    var conn = new RTCPeerConnection({ iceServers: [] });
+    var conn = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     pc = conn;
 
     localStream.getTracks().forEach(function (track) {
@@ -58,7 +163,13 @@
     });
 
     conn.onicecandidate = function (e) {
-      if (e.candidate) send({ type: 'candidate', candidate: e.candidate });
+      if (e.candidate) {
+        countCandidate('local', parseCandidate(e.candidate.candidate).type);
+        log('Local candidate: ' + describeCandidate(e.candidate.candidate));
+        send({ type: 'candidate', candidate: e.candidate });
+      } else {
+        log('Local candidate gathering done: ' + summarize('local'));
+      }
     };
 
     conn.ontrack = function (e) {
@@ -68,13 +179,33 @@
       if (p && p.catch) p.catch(function (err) { log('Autoplay blocked: ' + err.message); });
     };
 
+    conn.oniceconnectionstatechange = function () {
+      log('ICE state: ' + conn.iceConnectionState);
+    };
+
     conn.onconnectionstatechange = function () {
       log('Connection state: ' + conn.connectionState);
-      if (conn.connectionState === 'connected') setStatus('Live call connected');
-      else if (conn.connectionState === 'connecting') setStatus('Connecting...');
-      else if (conn.connectionState === 'disconnected') setStatus('Disconnected');
-      else if (conn.connectionState === 'failed') setStatus('Connection failed');
+      if (conn.connectionState === 'connected') {
+        clearTimeout(iceStallTimer);
+        setStatus('Live call connected');
+        logSelectedPair(conn);
+        scheduleAudioCheck(conn);
+      } else if (conn.connectionState === 'connecting') {
+        setStatus('Connecting...');
+      } else if (conn.connectionState === 'disconnected') {
+        setStatus('Disconnected');
+      } else if (conn.connectionState === 'failed') {
+        setStatus('Connection failed');
+        log('FAILED: ' + pathHint(conn));
+      }
     };
+
+    clearTimeout(iceStallTimer);
+    iceStallTimer = setTimeout(function () {
+      if (pc === conn && conn.connectionState !== 'connected') {
+        log('WARNING: no media path after ' + (ICE_STALL_WARN_MS / 1000) + ' s: ' + pathHint(conn));
+      }
+    }, ICE_STALL_WARN_MS);
   }
 
   function flushCandidates() {
@@ -113,7 +244,12 @@
   }
 
   async function handleCandidate(msg) {
-    if (!pc) return;
+    if (!pc || !msg.candidate) return;
+    var str = msg.candidate.candidate || '';
+    if (str) {
+      countCandidate('remote', parseCandidate(str).type);
+      log('Remote candidate: ' + describeCandidate(str));
+    }
     if (remoteDescSet) {
       await pc.addIceCandidate(msg.candidate);
     } else {
@@ -165,6 +301,16 @@
     var room = roomInput.value.trim();
     if (!room) { setStatus('Enter a room name'); return; }
 
+    log('Page: ' + location.origin + ' (secure context: ' + window.isSecureContext + ')');
+    log('Browser: ' + navigator.userAgent);
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      log('Microphone API unavailable: this page is not a secure context. ' +
+          'Use the https:// tunnel URL, not http://<ip>:3000.');
+      setStatus('Microphone API unavailable');
+      return;
+    }
+
     joinBtn.disabled = true;
     try {
       localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
@@ -180,7 +326,7 @@
     ws = new WebSocket(scheme + location.host);
 
     ws.onopen = function () {
-      log('Signaling connected');
+      log('Signaling connected (' + scheme + location.host + ')');
       send({ type: 'join', room: room });
     };
     ws.onmessage = function (ev) {
