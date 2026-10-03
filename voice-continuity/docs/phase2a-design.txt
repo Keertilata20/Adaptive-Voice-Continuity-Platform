@@ -1,0 +1,300 @@
+ADAPTIVE VOICE CONTINUITY PLATFORM - PHASE 2a DESIGN NOTE
+==========================================================
+Date: 2026-10-03
+Status: DESIGN ONLY. No Phase 2 code written yet.
+Builds on tag: phase1-phone-ok
+Devices: laptop = Windows, Node v24.14.1, Brave.
+         phone  = AI+ Nova 2 5G, Android 16, Brave (Chromium).
+
+POSITIONING (do not drift from this)
+  The live/async switching mechanism is NOT claimed as novel (prior art in
+  the synopsis, Section 3). The contribution is the working platform built
+  around a pluggable policy interface, plus the comparative evaluation.
+
+
+1. LOCKED DECISIONS
+-------------------
+  D1  Each peer decides its own mode, PER DIRECTION (what it SENDS).
+      The UI shows when the two directions differ.
+  D2  Plain http module, no Express.
+  D3  Async audio format: webm/opus via MediaRecorder; checked at runtime
+      with MediaRecorder.isTypeSupported (see section 7).
+  D4  Interface unchanged: getMode(networkStats) -> 'LIVE' | 'ASYNC'.
+      No threshold, counter, window-decision or trend logic outside
+      client/policies/*.js. No cooldown/dwell in engine or monitor either
+      (that would be hysteresis hiding outside a policy). P1 may flap.
+      That is its job as the baseline.
+
+
+2. PHASE 2 SPLIT
+----------------
+  Phase 2a (next chat):
+    - probe data channel (recovery + loss/RTT measurement)
+    - monitor.js: getStats + probe -> networkStats (frozen contract v1)
+    - engine.js: holds active policy, delegates getMode
+    - policies/p1-naive.js: P1 only
+    - mode controller: applies LIVE/ASYNC to the live send path
+    - 'mode' announcements to the peer; per-direction UI + disagreement
+    - dev-only fault injection (to test without real network shaping)
+    - light event log (samples + transitions) with a download button
+  Phase 2b (later chat): the async path: record -> chunk -> upload ->
+    retry -> store -> deliver -> play, plus the unified thread UI.
+
+  IMPORTANT FOR TESTING: in 2a, ASYNC means the sender goes silent and the
+  async path DOES NOT EXIST yet. The UI must say so ("ASYNC - async path
+  not built, your voice is not being delivered") so nobody mistakes
+  silence for a bug.
+
+
+3. Q1 - OUTGOING-AUDIO REPORTS FROM THE OTHER SIDE
+--------------------------------------------------
+  Principle: my SEND decision concerns the A->B direction. Evidence about
+  that direction comes from B's view of it, not from my own inbound stats
+  (which describe B->A).
+    - remote-inbound-rtp (for my outbound audio SSRC): fractionLost,
+      roundTripTime, jitter, packetsLost, roundTripTimeMeasurements.
+      Exposed by Chromium (MDN: fractionLost Chrome/Android 91+).
+    - probe.lossFwd (section 5): B's report on my probe packets. Same
+      principle, but available in both modes and at a faster cadence.
+    - inbound-rtp (my inbound from B): informational, in the contract
+      under 'inbound', describes B->A. A policy may ignore it.
+  Caveats to verify in 2a before relying on the fields:
+    (a) fractionLost scale (0..1 vs 0..255): log raw; normalise to 0..1 in
+        ONE function in monitor.js.
+    (b) roundTripTime is absent until the first valid RTCP round trip.
+    (c) Update cadence of audio RTCP may be several seconds. MEASURE IT.
+    (d) Freshness: do not trust the report timestamp. The monitor marks
+        rtcp.fresh = true only if roundTripTimeMeasurements (or
+        packetsLost/packetsReceived on the remote report) advanced since
+        the previous poll within RTCP_FRESH_MS.
+    (e) Reports go stale while I am not sending (ASYNC). Therefore the
+        recovery signal is the probe channel, not RTCP.
+
+
+4. networkStats CONTRACT v1 (FROZEN once 2a code is written)
+------------------------------------------------------------
+  Emitted by monitor.js every TICK_MS (default 1000 ms). The engine passes
+  each object, unmodified, to the active policy's getMode(). Policies keep
+  their own history. Rules: fixed units (ms, fractions 0..1), every field
+  always present, 'no information' is null (never undefined, never
+  missing). Additive changes need a version bump (v: 2).
+
+  {
+    v: 1,
+    t: <epoch ms>,           tick: <int>,
+    sendMode: 'LIVE'|'ASYNC',     // what this peer is sending right now
+    msInMode: <ms since last mode change>,
+    conn: { connState, iceState, signalingUp: bool },
+
+    probe: {                      // PRIMARY signal, valid in BOTH modes
+      open: bool,                 // data channel open
+      rttMs: number|null,         // latest echoed probe
+      rttMedianMs: number|null,   // median over last 25 probes (~5 s)
+      lossFwd: number|null,       // my->peer loss, last 25 probes, per the
+                                  // peer's own receipt report
+      lossFwdShort: number|null,  // same over last 5 probes (~1 s)
+      lossRoundTrip: number|null, // probes with no echo, last 25
+      jitterMs: number|null,      // RTT variation, last 25
+      sinceEchoMs: number|null    // time since last echo = staleness
+    },
+
+    rtcp: {                       // remote-inbound-rtp for my outbound audio
+      available: bool,            // report exists at all
+      fresh: bool,                // see 3(d); false in ASYNC
+      ageMs: number|null,
+      fractionLost: number|null,  // normalised 0..1
+      rttMs: number|null,
+      jitterMs: number|null,
+      packetsLost: number|null
+    },
+
+    inbound: {                    // my inbound from the peer (B->A)
+      available: bool,
+      fractionLost: number|null,  // derived from deltas between polls
+      jitterMs: number|null,
+      packetsReceivedDelta: number|null
+    },
+
+    ice: {
+      currentRttMs: number|null,          // candidate-pair, STUN based, slow
+      availableOutgoingKbps: number|null  // informational, optional
+    }
+  }
+
+  Aggregation windows (25 probes, 5 probes) are MEASUREMENT definitions,
+  identical for every policy and part of the contract. They are not
+  decisions. Thresholds live only in policy modules.
+
+
+5. Q2 - RECOVERY DETECTION: PROBE DATA CHANNEL
+----------------------------------------------
+  Problem: in ASYNC the peer stops sending live RTP, so RTCP feedback goes
+  stale. A peer needs a measurement that keeps flowing without media.
+
+  Chosen mechanism: an always-on, lossy RTCDataChannel probe train, over
+  the same ICE/UDP path as the audio (so it exercises the same path;
+  it does not go through the tunnel).
+    - Channel: pc.createDataChannel('probe', {ordered:false,
+      maxRetransmits:0}). Created by the OFFERER before createOffer(), so
+      no extra renegotiation. The answerer receives it via ondatachannel.
+    - Rate: PROBE_INTERVAL_MS = 200 (5 probes/s) in each direction,
+      small JSON text (~50 B). About a few kbps incl. headers (measure).
+    - Ping:  {"k":"p","s":<seq>,"t":<sender performance.now()>}
+    - Echo:  {"k":"r","s":<seq>,"t":<t echoed unchanged>,
+              "hi":<highest ping seq received>,
+              "rx":<how many of the last 25 ping seqs I received>}
+    - Sender computes:
+        rttMs      = now - echoed t   (no clock sync needed)
+        lossFwd    = 1 - rx / min(25, pings sent)   (peer's own report of
+                     my->peer loss, so it is per direction)
+        lossRoundTrip = pings with no echo within PROBE_TIMEOUT_MS
+        sinceEchoMs = staleness; if echoes stop, lossFwd goes null
+    - Both peers run this symmetrically; each measures its OWN send
+      direction. This is what a peer in ASYNC watches for recovery.
+  What 'null / stale' means for a decision is the POLICY's business. The
+  contract only supplies the numbers and the staleness.
+
+  Honest limitations
+    - Probes are tiny. They show loss, delay and outage; they do NOT show
+      whether the path can sustain ~30+ kbps of audio. A low-capacity path
+      may look 'recovered' to a probe and then fail for real audio, and
+      P1 will then flap. That is a property of the measurement and must be
+      noted in the evaluation chapter. Padding probes to Opus-packet size
+      is possible later; a bandwidth burst probe is out of scope for now.
+    - The SCTP association behind the data channel can die in a long
+      outage (probes then stop: probe.open=false), and ICE can reach
+      'failed' (~30 s dead path). Phase 1 has no ICE restart. A full
+      blackout longer than that needs an ICE restart (new offer with
+      iceRestart:true). Plan: 2a targets degradation where the peer
+      connection survives; ICE restart is scheduled before the Week 8
+      demo (decide at the end of 2a).
+    - Browser background throttling can delay timers and distort RTT.
+      Keep both pages visible.
+
+
+6. MODE APPLICATION, ANNOUNCEMENTS, PER-DIRECTION UI
+----------------------------------------------------
+  Mode controller (client/modes.js) knows NOTHING about policies.
+    LIVE -> ASYNC: audioSender.replaceTrack(null)   (stops live RTP)
+    ASYNC -> LIVE: audioSender.replaceTrack(micTrack)  (no renegotiation)
+    (2b hooks in here: ASYNC starts the recorder, LIVE flushes it.)
+  I chose replaceTrack(null) over track.enabled=false because disabled
+  tracks keep sending silence frames, which still use the path that was
+  just declared too bad. To VERIFY in 2a: outbound-rtp packetsSent stops
+  rising after replaceTrack(null), and resumes after replaceTrack(track).
+
+  Announcements: {type:'mode', mode:'LIVE'|'ASYNC', seq, t} sent over the
+  WebSocket signaling relay (TCP, so it still works when UDP is bad).
+  Requires adding 'mode' to RELAY_TYPES in server.js. Sent on every
+  change AND once when the connection reaches 'connected' (state sync).
+  If the WebSocket is down the peer's mode shows 'unknown'.
+
+  UI (unified status area):
+    You  -> peer : LIVE | ASYNC
+    Peer -> you  : LIVE | ASYNC | unknown
+    Banner when they differ: "Directions differ".
+  Policy selection: URL query ?policy=p1 so evaluation runs change ONLY the
+  plugged module. Engine validates the return value ('LIVE' or 'ASYNC');
+  anything else keeps the current mode and logs an error.
+
+
+7. Q3 - STANDALONE ASYNC CHUNKS (planned, built in 2b)
+------------------------------------------------------
+  Problem: MediaRecorder.start(timeslice) puts the container header only
+  in the first Blob. Later Blobs are bare fragments and are not decodable
+  on their own.
+
+  Chosen approach: STOP/RESTART PER CHUNK.
+    - Record with NO timeslice for CHUNK_MS (default 3000), call stop();
+      the final dataavailable Blob is a complete, self-contained file.
+      Start the next recorder immediately in onstop. Upload does not block
+      recording.
+    - Every chunk carries {room, from, seq, mimeType, tStart, tEnd}.
+    - Receiver can play each chunk alone (<audio>) or decode it alone
+      (decodeAudioData), and can schedule decoded buffers back to back.
+  Trade-offs
+    - Gap at each boundary (stop -> onstop -> start): clipped sound or a
+      click. Size unknown; 2b will LOG the real gap per boundary.
+    - Encoder restarts each chunk (possible tiny lead-in artifacts).
+    - Small repeated header per chunk; more HTTP requests when shorter.
+    - CHUNK_MS is a floor on delivery delay. Shorter = lower delay, more
+      joins. For the evaluation, report delivery delay from chunk-closed to
+      available-at-recipient and state CHUNK_MS separately (identical for
+      every policy, so it cannot bias the comparison).
+    - The last chunk before returning to LIVE is shorter (partial flush).
+  Alternatives considered
+    - Prepend the first Blob's header to later timeslice Blobs: fragile.
+      Blob boundaries are not guaranteed to match container cluster
+      boundaries, timestamps keep counting from the start, and decoders
+      behave differently. Rejected.
+    - Two staggered recorders (overlap, no gap): duplicated audio at joins
+      and more complexity. Revisit only if the measured gap is audible.
+    - WebCodecs encoder + own container: no gaps, but much more code.
+      Out of scope for the time available.
+  Format: Android Brave is Chromium, so audio/webm;codecs=opus is expected
+  to work. 2b step 1 is to check isTypeSupported in order
+  ['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/mp4'] on BOTH
+  devices, log the choice, and store mimeType in every chunk. No format
+  negotiation unless an iPhone/Safari joins. If the receiver cannot play a
+  chunk, show an error instead of failing silently.
+
+
+8. PHASE 2b OUTLINE (not built)
+-------------------------------
+  Server (plain http): POST chunk upload (raw body + query/headers),
+  GET list/fetch of chunks for a recipient after a given seq, files on disk
+  plus a small metadata index. SQLite option: Node 24's built-in node:sqlite
+  (verify its status) instead of a native package.
+  Client: recorder per section 7, upload queue with retry/backoff,
+  in-order playback, thread UI with live / reconnecting / delivering.
+  Delivery notification: start with polling over HTTP. Web Push is later
+  and RISKY on Brave Android (depends on its push setting / Google
+  services); decide when we get there.
+  Uploads must work through the HTTPS tunnel (the phone only reaches the
+  server that way).
+
+
+9. PHASE 2a FILES AND BUILD ORDER
+---------------------------------
+  New:  client/probe.js, client/monitor.js, client/engine.js,
+        client/policies/p1-naive.js, client/modes.js,
+        client/faultinject.js (dev only)
+  Edit: client/index.html (scripts, mode rows, debug panel),
+        client/app.js (data channel, wiring, announcements),
+        server/server.js (add 'mode' to RELAY_TYPES only).
+  Scripts are plain <script> tags sharing one global namespace (no
+  bundler). Order of work:
+    step 1  measurement only: probe.js + monitor.js, display numbers, NO
+            decisions. Run the VERIFY list below.
+    step 2  engine.js + p1-naive.js (log decisions, do not act yet)
+    step 3  modes.js (act on decisions) + announcements + UI
+    step 4  fault injection + event log, then the full test cycle
+
+
+10. VERIFY FIRST IN 2a (do not assume)
+--------------------------------------
+  1. Raw remote-inbound-rtp values on laptop<->phone: fractionLost scale,
+     RTT presence, and actual update cadence.
+  2. replaceTrack(null) stops RTP and replaceTrack(track) resumes it
+     without renegotiation; remote inbound audio resumes.
+  3. The 'probe' channel opens on Android Brave and probes flow over the
+     direct UDP path; record baseline RTT/jitter on the same Wi-Fi.
+  4. Whether the monitor's freshness rule (3d) really detects stale RTCP.
+
+  Testing the plumbing without real network shaping: faultinject.js drops a
+  chosen % of incoming probe pings and/or delays echoes. This tests
+  policy -> mode switch -> silence -> recovery deterministically. It does
+  NOT degrade the real audio and is NOT valid for Phase 5 measurements.
+  Real shaping is still undecided (see Phase 1 handoff, section 8:
+  DevTools throttling likely does not shape UDP; tc netem is Linux only;
+  options: Clumsy, a Linux VM). Decide before Phase 5 and ideally before
+  the Week 8 demo.
+
+
+11. DEFAULT PARAMETERS (all constants, easy to change)
+------------------------------------------------------
+  TICK_MS 1000 | PROBE_INTERVAL_MS 200 | PROBE_TIMEOUT_MS 1000
+  probe windows 25 and 5 | RTCP_FRESH_MS (set after measuring cadence)
+  CHUNK_MS 3000 (2b)
+  P1 thresholds: set in client/policies/p1-naive.js ONLY, chosen in 2a
+  after seeing baseline probe numbers on your Wi-Fi.
