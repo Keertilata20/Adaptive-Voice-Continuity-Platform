@@ -1,0 +1,69 @@
+PHASE 2a ADDENDUM - decisions after comparing the user's brief with the
+design note (docs/phase2a-design.txt). Date: 2026-10-03.
+Where this file and the design note disagree, THIS FILE WINS.
+
+1. BUILD ORDER (final)
+  step 1  Monitor: getStats every 1 s -> networkStats v1. Show live.
+          Compute inbound loss % from DELTAS (packetsLost and
+          packetsReceived are cumulative; clamp negative deltas to 0;
+          null if no packets in the interval). Jitter from inbound-rtp
+          (seconds -> ms). RTT from remote-inbound-rtp and candidate-pair.
+          Build the FULL v1 object now; fields not yet available
+          (probe.*) are null. Log RAW remote-inbound-rtp values and run
+          the VERIFY list (design note section 10). Freeze v1 after this.
+  step 2  Engine + policies/p1-naive.js. Signature below. Log decisions
+          only.
+  step 3  LIVE/ASYNC indicator driven ONLY by the engine. ASYNC changes
+          the indicator and logs. Audio is NOT touched. No recording.
+  step 4  Stats source toggle: real | simulated. Simulated = sliders
+          (loss, RTT, jitter) and scripted sequences, producing the SAME
+          v1 object. Scripted sequences are replayable.
+  step 5  Mode-switch log: console + downloadable JSON (shape below).
+  step 6  (after 1-5 pass) probe data channel, 'mode' announcements,
+          per-direction UI (You->peer / Peer->you, 'Directions differ'),
+          optional replaceTrack(null) to really stop live audio.
+
+2. ENGINE / POLICY SIGNATURE (user's version adopted)
+    getMode(networkStats, history) -> 'LIVE' | 'ASYNC'
+  history = read-only array of past networkStats (oldest first, EXCLUDES
+  the current sample). The engine owns the buffer (default 60 samples)
+  and passes the same history to every policy. Policies may keep their own
+  state. Each policy file exports getMode, a name, and a params object
+  (thresholds) so they can be logged. The engine validates the return
+  value; anything else keeps the current mode and logs an error. All
+  thresholds live ONLY in policy files. No cooldown in engine or monitor.
+  Policy chosen with ?policy=p1-naive. Scripts are plain <script> tags.
+
+3. WHICH FIELDS P1 USES
+  P1's SEND decision uses the peer's view of my outgoing direction:
+  rtcp.fractionLost and rtcp.rttMs (and probe.* from step 6). The
+  'inbound' section describes the other direction: display, optional for
+  policies. In indicator-only mode (steps 1-5) audio keeps flowing, so
+  RTCP stays fresh in both modes. Once audio really stops (step 6), RTCP
+  goes stale and recovery must use probe.*.
+
+4. SWITCH LOG SHAPE
+  { session: { id, startedAt, userAgent, policy, params, statsSource },
+    events: [ { type:'switch', t:<epoch ms>, iso, tick, from, to, policy,
+                params, statsSource:'real'|'simulated',
+                stats:<the networkStats v1 that triggered it> } ] }
+  Download name: avc-switches-<timestamp>.json. Simulated runs must be
+  distinguishable from real runs in the file.
+
+5. CORRECTION TO EARLIER NOTES (Phase 1 handoff s.8, design note s.10)
+  Earlier text said DevTools throttling likely does not shape WebRTC. That
+  was too strong. Standard presets act at the request level (HTTP /
+  WebSocket, not UDP audio). BUT DevTools custom profiles have WebRTC
+  packet loss / queue length / reordering fields. UNVERIFIED in Brave:
+  field present?, direction affected?, affects the probe data channel?,
+  only while DevTools open? Test early.
+  Real packet-level shaping on Windows: Clumsy. Use a NARROW filter (UDP
+  to/from the phone's IP only), not bare 'udp', or cloudflared (QUIC) is
+  degraded too. Loopback shaping with Clumsy is unverified; test over the
+  laptop<->phone Wi-Fi link. DevTools or Clumsy results are real-network
+  evidence; the simulated source is for decision logic only.
+
+6. OTHER NOTES
+  - Run laptop and phone with the page visible (background throttling).
+  - Evaluation data must never mix simulated and real sources.
+  - Do not claim the switching mechanism is novel.
