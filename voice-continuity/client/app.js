@@ -1,14 +1,16 @@
 (function () {
   'use strict';
 
-  // Phase 1 (tunnel build): plain live WebRTC audio call.
-  // Added: STUN server, ICE / media-path diagnostics, secure-context check.
-  // Still no network monitoring, no modes, no policy logic.
-  // The diagnostics below are for debugging only; Phase 2's monitor.js replaces them.
+  // Phase 1 (tunnel build) + Phase 2a step 1: monitor wiring.
+  // Added in step 1: monitor start/stop, live stats display, dev-only VERIFY
+  // button (replaceTrack), VERIFY report button.
+  // Still no modes, no engine, no policy logic.
 
   var ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }];
   var ICE_STALL_WARN_MS = 15000;
   var AUDIO_CHECK_MS = 4000;
+
+  var AVC = window.AVC || {};
 
   var roomInput = document.getElementById('room');
   var joinBtn = document.getElementById('joinBtn');
@@ -16,6 +18,14 @@
   var statusEl = document.getElementById('status');
   var logEl = document.getElementById('log');
   var remoteAudio = document.getElementById('remoteAudio');
+  var statsView = document.getElementById('statsView');
+  var debugView = document.getElementById('debugView');
+  var verifyBtn = document.getElementById('verifyBtn');
+  var reportBtn = document.getElementById('reportBtn');
+  var reportOut = document.getElementById('reportOut');
+
+  var VERIFY_BTN_STOP = 'VERIFY: stop sending (replaceTrack(null))';
+  var VERIFY_BTN_RESUME = 'VERIFY: resume sending (replaceTrack(mic))';
 
   var ws = null;
   var pc = null;
@@ -25,6 +35,9 @@
   var iceStallTimer = null;
   var audioCheckTimer = null;
   var candCount = { local: {}, remote: {} };
+  var audioSender = null;
+  var verifyDetached = false;
+  var verifyTouched = false;
 
   function log(msg) {
     var t = new Date().toLocaleTimeString();
@@ -39,6 +52,92 @@
   function send(obj) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(obj));
+    }
+  }
+
+  // ---------- Monitor display ----------
+
+  function roundReplacer(key, value) {
+    return typeof value === 'number' ? Math.round(value * 1000) / 1000 : value;
+  }
+
+  function fmt(v, unit) {
+    return (v === null || v === undefined) ? 'n/a' : v + (unit || '');
+  }
+
+  function renderSample(stats, dbg) {
+    statsView.textContent = JSON.stringify(stats, roundReplacer, 2);
+    var rr = dbg.rawRemoteInbound || {};
+    var lines = [];
+    lines.push('sample interval: ' + fmt(dbg.dtMs, ' ms') + '    skipped ticks: ' + dbg.skippedTicks);
+    lines.push('outbound-rtp audio: packetsSent=' + fmt(dbg.outbound.packetsSent) +
+      '  bytesSent=' + fmt(dbg.outbound.bytesSent));
+    lines.push('remote-inbound-rtp RAW: fractionLost=' + fmt(rr.fractionLost) +
+      '  roundTripTime=' + fmt(rr.roundTripTime, ' s') +
+      '  measurements=' + fmt(rr.roundTripTimeMeasurements) +
+      '  packetsLost=' + fmt(rr.packetsLost) +
+      '  jitter=' + fmt(rr.jitter, ' s'));
+    lines.push('RTCP advance interval: last=' + fmt(dbg.rtcpLastIntervalMs, ' ms') +
+      '  median=' + fmt(dbg.rtcpMedianIntervalMs, ' ms'));
+    if (dbg.warnings.length) lines.push('WARNINGS: ' + dbg.warnings.join(' | '));
+    debugView.textContent = lines.join('\n');
+  }
+
+  function startMonitor(conn) {
+    if (!AVC.monitor) {
+      log('monitor.js did not load (check the Network tab / script order in index.html)');
+      return;
+    }
+    var started = AVC.monitor.start(conn, {
+      getSignalingUp: function () { return !!(ws && ws.readyState === WebSocket.OPEN); },
+      onSample: renderSample,
+      onEvent: log
+    });
+    if (started) log('Monitor started (1 s ticks, measurement only)');
+  }
+
+  function stopMonitor() {
+    if (AVC.monitor) AVC.monitor.stop();
+  }
+
+  // ---------- Dev-only VERIFY: replaceTrack(null) and back ----------
+
+  async function toggleVerifySend() {
+    if (!audioSender) { log('VERIFY: no audio sender (not in a call)'); return; }
+    var mic = localStream && localStream.getAudioTracks()[0];
+    verifyTouched = true;
+    try {
+      if (!verifyDetached) {
+        await audioSender.replaceTrack(null);
+        verifyDetached = true;
+        verifyBtn.textContent = VERIFY_BTN_RESUME;
+        log('VERIFY: replaceTrack(null) done - live RTP should stop (watch packetsSent)');
+        if (AVC.monitor) AVC.monitor.note('VERIFY: replaceTrack(null) called');
+      } else {
+        await audioSender.replaceTrack(mic);
+        verifyDetached = false;
+        verifyBtn.textContent = VERIFY_BTN_STOP;
+        log('VERIFY: replaceTrack(mic) done - live RTP should resume');
+        if (AVC.monitor) AVC.monitor.note('VERIFY: replaceTrack(mic) called');
+      }
+    } catch (err) {
+      log('VERIFY replaceTrack error: ' + err.name + ' - ' + err.message);
+    }
+  }
+
+  function buildReport() {
+    var text = AVC.monitor ? AVC.monitor.buildVerifyReport() : 'monitor.js not loaded';
+    var lines = logEl.textContent.split('\n');
+    text += '\n\n--- page log (last 60 lines) ---\n' + lines.slice(-61).join('\n');
+    reportOut.value = text;
+    reportOut.scrollTop = 0;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        function () { log('VERIFY report copied to clipboard'); },
+        function () { log('Clipboard blocked: select the text in the report box and copy it manually'); }
+      );
+    } else {
+      log('No clipboard API: select the text in the report box and copy it manually');
     }
   }
 
@@ -139,11 +238,13 @@
   function closePeer() {
     clearTimeout(iceStallTimer);
     clearTimeout(audioCheckTimer);
+    stopMonitor();
     if (pc) {
       pc.onicecandidate = null;
       pc.ontrack = null;
       pc.onconnectionstatechange = null;
       pc.oniceconnectionstatechange = null;
+      pc.onnegotiationneeded = null;
       pc.close();
       pc = null;
     }
@@ -151,6 +252,11 @@
     remoteDescSet = false;
     pendingCandidates = [];
     candCount = { local: {}, remote: {} };
+    audioSender = null;
+    verifyDetached = false;
+    verifyTouched = false;
+    verifyBtn.disabled = true;
+    verifyBtn.textContent = VERIFY_BTN_STOP;
   }
 
   function createPeer() {
@@ -159,7 +265,8 @@
     pc = conn;
 
     localStream.getTracks().forEach(function (track) {
-      conn.addTrack(track, localStream);
+      var sender = conn.addTrack(track, localStream);
+      if (track.kind === 'audio') audioSender = sender;
     });
 
     conn.onicecandidate = function (e) {
@@ -183,6 +290,11 @@
       log('ICE state: ' + conn.iceConnectionState);
     };
 
+    // VERIFY item 2: replaceTrack must NOT need renegotiation.
+    conn.onnegotiationneeded = function () {
+      if (verifyTouched) log('VERIFY: negotiationneeded fired after replaceTrack (UNEXPECTED)');
+    };
+
     conn.onconnectionstatechange = function () {
       log('Connection state: ' + conn.connectionState);
       if (conn.connectionState === 'connected') {
@@ -190,6 +302,8 @@
         setStatus('Live call connected');
         logSelectedPair(conn);
         scheduleAudioCheck(conn);
+        startMonitor(conn);
+        verifyBtn.disabled = false;
       } else if (conn.connectionState === 'connecting') {
         setStatus('Connecting...');
       } else if (conn.connectionState === 'disconnected') {
@@ -367,4 +481,6 @@
 
   joinBtn.addEventListener('click', join);
   hangupBtn.addEventListener('click', hangup);
+  verifyBtn.addEventListener('click', toggleVerifySend);
+  reportBtn.addEventListener('click', buildReport);
 })();
