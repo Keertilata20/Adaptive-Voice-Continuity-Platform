@@ -39,7 +39,7 @@
       <option value="real">Real WebRTC measurements</option>
       <option value="simulated">Simulated RTCP values</option>
     </select>
-    <small>Simulated values replace the sender-side RTCP inputs to the policy; they do not shape the live network or audio.</small>
+    <small>Simulated values replace the sender-side RTCP and probe inputs to the policy; they do not shape the live network or audio.</small>
     <div>
       <label for="simLoss">Packet loss: <span id="simLossValue">0%</span></label><br>
       <input id="simLoss" type="range" min="0" max="100" step="1" value="0">
@@ -74,6 +74,7 @@
   <audio id="remoteAudio" autoplay playsinline hidden></audio>
 
   <script src="monitor.js"></script>
+  <script src="probe.js"></script>
   <script src="policies/p1-naive.js"></script>
   <script src="engine.js"></script>
   <script src="simulator.js"></script>

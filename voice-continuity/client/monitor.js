@@ -76,6 +76,10 @@
     return {
       pc: pc,
       getSignalingUp: opts.getSignalingUp || function () { return false; },
+      getProbeStats: opts.getProbeStats || function () {
+        return { open: false, rttMs: null, rttMedianMs: null, lossFwd: null,
+          lossFwdShort: null, lossRoundTrip: null, jitterMs: null, sinceEchoMs: null };
+      },
       onSample: opts.onSample || null,
       onEvent: opts.onEvent || null,
       timer: null,
@@ -251,6 +255,17 @@
     var rtcp = buildRtcp(now, r.remoteIn);
     var inbound = buildInbound(r.inbound);
     var pair = r.pair;
+    var probe;
+    try {
+      probe = st.getProbeStats();
+    } catch (err) {
+      event('probe stats error: ' + err.message);
+      probe = null;
+    }
+    if (!probe) {
+      probe = { open: false, rttMs: null, rttMedianMs: null, lossFwd: null,
+        lossFwdShort: null, lossRoundTrip: null, jitterMs: null, sinceEchoMs: null };
+    }
 
     var stats = {
       v: 1,
@@ -263,15 +278,15 @@
         iceState: st.pc.iceConnectionState || null,
         signalingUp: !!st.getSignalingUp()
       },
-      probe: {   // step 6. Until then: closed, no information.
-        open: false,
-        rttMs: null,
-        rttMedianMs: null,
-        lossFwd: null,
-        lossFwdShort: null,
-        lossRoundTrip: null,
-        jitterMs: null,
-        sinceEchoMs: null
+      probe: {
+        open: !!probe.open,
+        rttMs: num(probe.rttMs),
+        rttMedianMs: num(probe.rttMedianMs),
+        lossFwd: num(probe.lossFwd),
+        lossFwdShort: num(probe.lossFwdShort),
+        lossRoundTrip: num(probe.lossRoundTrip),
+        jitterMs: num(probe.jitterMs),
+        sinceEchoMs: num(probe.sinceEchoMs)
       },
       rtcp: rtcp,
       inbound: inbound,
@@ -295,6 +310,11 @@
       rawRtt: rii ? rii.roundTripTime : null,
       meas: rii ? rii.roundTripTimeMeasurements : null,
       rLost: rii ? rii.packetsLost : null,
+      probeOpen: stats.probe.open,
+      probeRtt: stats.probe.rttMs,
+      probeLoss: stats.probe.lossFwd,
+      probeLoss5: stats.probe.lossFwdShort,
+      probeAge: stats.probe.sinceEchoMs,
       fresh: rtcp.fresh,
       ageMs: rtcp.ageMs,
       inLoss: inbound.fractionLost === null ? null : Math.round(inbound.fractionLost * 1000) / 1000,
@@ -310,6 +330,7 @@
         bytesSent: r.outbound ? num(r.outbound.bytesSent) : null
       },
       rawRemoteInbound: rii ? plain(rii) : null,
+      probe: probe,
       rtcpLastIntervalMs: st.rtcp.lastInterval,
       rtcpMedianIntervalMs: median(st.rtcp.cadence),
       warnings: warnings
@@ -392,10 +413,13 @@
     L.push('');
     L.push('per-tick rows (oldest first). raw* = unmodified remote-inbound-rtp values; sent = my outbound packetsSent:');
     L.push(pad('tick', 6) + pad('t(s)', 8) + pad('sent', 8) + pad('rawFL', 8) + pad('rawRtt(s)', 11) +
-      pad('meas', 6) + pad('rLost', 7) + pad('fresh', 7) + pad('ageMs', 7) + pad('inLoss', 8) + pad('inRecv', 7));
+      pad('meas', 6) + pad('rLost', 7) + pad('probe', 7) + pad('pRtt', 8) + pad('pLoss', 8) +
+      pad('pLoss5', 8) + pad('pAge', 8) + pad('fresh', 7) + pad('ageMs', 7) + pad('inLoss', 8) + pad('inRecv', 7));
     st.rows.forEach(function (w) {
       L.push(pad(w.tick, 6) + pad(w.tSec, 8) + pad(w.sent, 8) + pad(w.rawFL, 8) + pad(w.rawRtt, 11) +
-        pad(w.meas, 6) + pad(w.rLost, 7) + pad(w.fresh, 7) + pad(w.ageMs, 7) + pad(w.inLoss, 8) + pad(w.inRecv, 7));
+        pad(w.meas, 6) + pad(w.rLost, 7) + pad(w.probeOpen, 7) + pad(w.probeRtt, 8) +
+        pad(w.probeLoss, 8) + pad(w.probeLoss5, 8) + pad(w.probeAge, 8) + pad(w.fresh, 7) +
+        pad(w.ageMs, 7) + pad(w.inLoss, 8) + pad(w.inRecv, 7));
     });
     return L.join('\n');
   }

@@ -35,6 +35,7 @@
   var audioCheckTimer = null;
   var candCount = { local: {}, remote: {} };
   var audioSender = null;
+  var probeSession = null;
   var verifyDetached = false;
   var verifyTouched = false;
 
@@ -110,6 +111,7 @@
     }
     var started = AVC.monitor.start(conn, {
       getSignalingUp: function () { return !!(ws && ws.readyState === WebSocket.OPEN); },
+      getProbeStats: function () { return probeSession ? probeSession.getStats() : null; },
       onSample: renderSample,
       onEvent: log
     });
@@ -293,9 +295,14 @@
     clearTimeout(iceStallTimer);
     clearTimeout(audioCheckTimer);
     stopMonitor();
+    if (probeSession) {
+      probeSession.stop();
+      probeSession = null;
+    }
     if (pc) {
       pc.onicecandidate = null;
       pc.ontrack = null;
+      pc.ondatachannel = null;
       pc.onconnectionstatechange = null;
       pc.oniceconnectionstatechange = null;
       pc.onnegotiationneeded = null;
@@ -313,10 +320,25 @@
     verifyBtn.textContent = VERIFY_BTN_STOP;
   }
 
-  function createPeer() {
+  function createPeer(isOfferer) {
     closePeer();
     var conn = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     pc = conn;
+    if (AVC.probe) {
+      probeSession = AVC.probe.create({ onEvent: log });
+      if (isOfferer) {
+        probeSession.attach(AVC.probe.createOffererChannel(conn));
+        log('Probe data channel created by offerer');
+      }
+      conn.ondatachannel = function (event) {
+        if (!probeSession || !probeSession.attach(event.channel)) {
+          log('Unexpected data channel: ' + event.channel.label);
+          event.channel.close();
+        } else {
+          log('Probe data channel received');
+        }
+      };
+    }
 
     localStream.getTracks().forEach(function (track) {
       var sender = conn.addTrack(track, localStream);
@@ -385,7 +407,7 @@
   }
 
   async function startOffer() {
-    createPeer();
+    createPeer(true);
     var offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     send({ type: 'offer', sdp: pc.localDescription });
@@ -393,7 +415,7 @@
   }
 
   async function handleOffer(msg) {
-    createPeer(); // synchronous: pc exists before any await below
+    createPeer(false); // synchronous: pc exists before any await below
     await pc.setRemoteDescription(msg.sdp);
     remoteDescSet = true;
     flushCandidates();

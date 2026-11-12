@@ -128,6 +128,16 @@
       jitterMs: values.jitterMs,
       packetsLost: null
     });
+    simulated.probe = Object.assign({}, simulated.probe, {
+      open: true,
+      rttMs: values.rttMs,
+      rttMedianMs: values.rttMs,
+      lossFwd: values.loss,
+      lossFwdShort: values.loss,
+      lossRoundTrip: values.loss,
+      jitterMs: values.jitterMs,
+      sinceEchoMs: 0
+    });
     return freezeDeep(simulated);
   }
 

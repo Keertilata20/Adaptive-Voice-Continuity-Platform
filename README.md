@@ -19,9 +19,9 @@ The central research contribution is the implementation and comparison of plugga
 | Monitor verification tools | Implemented; shows raw RTCP measurements, freshness/cadence information, and a downloadable/copyable verification report |
 | Manual send-track check | Implemented as a development control using `replaceTrack(null)` and restoring the microphone track |
 | Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
-| P1 naive threshold policy | Implemented in log-only mode; initial thresholds are 5% RTCP loss or 300 ms RTT and have not yet been tuned under controlled degradation |
-| Policy input simulator and decision log | Implemented; includes manual RTCP sliders, a replayable degrade/recover sequence, and downloadable JSON tagged with real/simulated input source |
-| Probe data channel for recovery measurements | Not implemented yet |
+| P1 naive threshold policy | Implemented in log-only mode; initially switches at 5% loss or 300 ms RTT, using probe measurements when open and fresh RTCP otherwise; thresholds are not yet tuned under controlled degradation |
+| Policy input simulator and decision log | Implemented; includes manual loss/RTT/jitter sliders, a replayable degrade/recover sequence, and downloadable JSON tagged with real/simulated input source |
+| Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; provides per-direction RTT, loss, jitter, and staleness fields in `networkStats v1`; P1 uses it while open |
 | Automatic live/async switching | Not implemented yet |
 | Record, chunk, retry, store, and deliver voice messages | Not implemented yet |
 | Unified conversation thread and delivery state | Not implemented yet |
@@ -32,8 +32,8 @@ The monitor is measurement-only and P1 currently proposes modes without applying
 ## Planned system
 
 1. Measure live connection quality and probe the media path in both modes.
-2. Pass a fixed `networkStats` contract to the decision engine and validate P1's logged proposals with repeatable simulated conditions.
-3. Add the probe data channel so connection recovery remains measurable when live audio pauses.
+2. Validate P1's logged proposals with repeatable simulated conditions.
+3. Use the probe channel to detect recovery while live audio is paused, then connect P1 decisions to the mode controller.
 4. When live voice degrades, record short, self-contained audio chunks and upload them with retry so the recipient can receive and play them in the same conversation.
 5. Return to live audio when the connection recovers.
 6. Add hysteresis and trend policies, then compare implemented policies using the same repeatable degradation profiles and report switching stability, transition latency, and message delivery delay.
@@ -50,6 +50,7 @@ Adaptive-Voice-Continuity-Platform/
       index.html       Prototype UI and development verification controls
       app.js           WebRTC call, monitor, and log-only policy wiring
       monitor.js       Measurement-only network monitor; networkStats v1
+      probe.js         Bidirectional low-rate data-channel measurements
       engine.js        Policy selection, history, and decision validation
       simulator.js     Real/simulated policy input and replayable profiles
       decision-log.js  Downloadable session and policy-transition JSON
@@ -88,6 +89,7 @@ Open the printed HTTPS URL on the phone and join the same room. The tunnel carri
 
 - The live media path has been verified on the same Wi-Fi, not across mobile data or a broad range of networks.
 - There is no TURN service, ICE restart, automatic fallback, or asynchronous voice delivery yet.
+- Probe messages are intentionally small. They help detect delay, packet loss, and outages but do not prove that the path can carry usable live audio bandwidth.
 - The server keeps rooms in memory and is intended for a two-peer prototype, not production use.
 - Browser/device coverage is limited; the recorded phone test used Android and Brave. Keep both clients visible during monitor experiments because background tabs and phone screen locking can throttle activity.
 - Simulated or injected degradation can help validate policy logic, but it is not evidence of performance under real network shaping. The evaluation method still needs to be verified and documented.
