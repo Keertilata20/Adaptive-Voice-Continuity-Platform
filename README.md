@@ -1,16 +1,100 @@
-# Adaptive Voice Continuity Platform for Degraded and Intermittent Networks
+# Adaptive Voice Continuity Platform
 
-> *A Pluggable Transition-Policy Architecture and Comparative Evaluation of Network-Aware Live/Asynchronous Voice Switching*
+A browser-to-phone voice communication prototype for weak, unstable, and intermittent networks. The goal is to keep one conversation usable by moving between live WebRTC audio and asynchronous voice messages when the live media path degrades, then returning to live audio when it recovers.
 
-A continuity layer over a conventional WebRTC voice system that monitors real-time connection statistics, detects sustained network degradation using a hysteresis-based decision policy, switches communication to a chunked store-and-forward voice path, and returns to live communication when connectivity recovers.
+The project began with a real connectivity failure: after losing access to a phone, the low-bandwidth ways of reaching someone did not work reliably. This project explores whether a voice conversation can continue when a real-time call becomes unreliable but small data transfers still get through.
 
-## Objectives
+## Project goal
 
--	To design and implement a complete, working voice-continuity platform, spanning a browser client and a mobile web client, that automatically transitions between live WebRTC voice and asynchronous, retried, store-and-forward voice messaging while preserving a single conversation thread.
-  
--	To implement the mode-switching logic as a pluggable decision-engine interface (getMode(networkStats) → LIVE | ASYNC), so that alternative transition policies can be substituted without modifying the rest of the platform.
-  
--	To implement at least three transition-policy variants behind this interface — a naive instantaneous threshold, a DAM-style hysteresis policy and a trend-based policy — with a fourth variant (thresholds retuned on self-collected real network traces) attempted only if the schedule allows.
-  
--	To build a reproducible, scriptable network-degradation test harness, freeze the completed platform as an experimental instrument, and use it to compare the implemented policy variants on unnecessary switching, transition latency, delivery delay and stability, under identical conditions.
+Build and demonstrate a working end-to-end system this semester, then evaluate how alternative transition policies behave under repeatable network conditions.
 
+The central research contribution is the implementation and comparison of pluggable transition policies in a working modern platform. The project does not claim to have invented switching between live and asynchronous voice; related ideas and prior work are discussed in the project synopsis.
+
+## Current status
+
+| Area | Status |
+| --- | --- |
+| Two-party WebRTC audio call | Implemented; tested between two browser windows and between a laptop and Android phone over a secure tunnel on the same Wi-Fi |
+| WebRTC network monitor | Implemented; samples `getStats()` once per second and emits `networkStats v1` |
+| Monitor verification tools | Implemented; shows raw RTCP measurements, freshness/cadence information, and a downloadable/copyable verification report |
+| Manual send-track check | Implemented as a development control using `replaceTrack(null)` and restoring the microphone track |
+| Automatic decision engine and policies | Not implemented yet |
+| Probe data channel for recovery measurements | Not implemented yet |
+| Automatic live/async switching | Not implemented yet |
+| Record, chunk, retry, store, and deliver voice messages | Not implemented yet |
+| Unified conversation thread and delivery state | Not implemented yet |
+| Repeatable network degradation and policy evaluation | Not implemented yet |
+
+The current monitor is measurement-only. The manual send-track control is a verification aid, not automatic switching. The asynchronous path does not yet exist, so the current prototype cannot preserve a conversation through live-call degradation.
+
+## Planned system
+
+1. Measure live connection quality and probe the media path in both modes.
+2. Pass a fixed `networkStats` contract to a pluggable decision engine.
+3. Start with a simple threshold policy, then add hysteresis and trend-based variants if the working platform is on schedule.
+4. When live voice degrades, record short, self-contained audio chunks and upload them with retry so the recipient can receive and play them in the same conversation.
+5. Return to live audio when the connection recovers.
+6. Compare the implemented policies using the same repeatable degradation profiles and report switching stability, transition latency, and message delivery delay.
+
+The first priority is a complete end-to-end handoff with one policy. Additional policy variants and evaluation depth follow after that milestone works reliably.
+
+## Repository layout
+
+```text
+Adaptive-Voice-Continuity-Platform/
+  README.md
+  voice-continuity/
+    client/
+      index.html       Prototype UI and development verification controls
+      app.js           WebRTC call and signaling client
+      monitor.js       Measurement-only network monitor; networkStats v1
+    server/
+      server.js        Static HTTP server and WebSocket signaling relay
+    docs/
+      phase1-handoff.txt
+      phase2a-design.txt
+      phase2a-addendum.txt
+```
+
+`phase1-handoff.txt` records the original baseline and device test notes. The Phase 2 design notes describe decisions and planned work; where the addendum differs from the design note, the addendum takes precedence. This README summarizes the current code state and is intended to be kept current as implementation progresses.
+
+## Run the current prototype
+
+From the `voice-continuity` directory:
+
+```powershell
+npm install
+npm start
+```
+
+Open `http://localhost:3000` in two browser windows, enter the same room name, and join from both. Use headphones to reduce feedback. The monitor starts after the WebRTC connection reaches `connected`.
+
+To test from a phone, serve the page over HTTPS. One documented option is a Cloudflare quick tunnel:
+
+```powershell
+cloudflared tunnel --url http://localhost:3000
+```
+
+Open the printed HTTPS URL on the phone and join the same room. The tunnel carries the web page and signaling; WebRTC audio travels directly between peers. The current setup has STUN but no TURN relay, so some NATs or networks may prevent the live media path from connecting.
+
+## Current limitations
+
+- The live media path has been verified on the same Wi-Fi, not across mobile data or a broad range of networks.
+- There is no TURN service, ICE restart, automatic fallback, or asynchronous voice delivery yet.
+- The server keeps rooms in memory and is intended for a two-peer prototype, not production use.
+- Browser/device coverage is limited; the recorded phone test used Android and Brave. Keep both clients visible during monitor experiments because background tabs and phone screen locking can throttle activity.
+- Simulated or injected degradation can help validate policy logic, but it is not evidence of performance under real network shaping. The evaluation method still needs to be verified and documented.
+
+## Development notes
+
+- App code is in `voice-continuity/`; start the server from that directory.
+- The app uses plain browser scripts and Node.js with the `ws` WebSocket package; there is no bundler.
+- `networkStats v1` is the current measurement contract. Any incompatible shape change should be versioned rather than silently changing existing fields.
+- Keep measurement code separate from policy decisions so policies can be swapped without rewriting the calling or delivery paths.
+- Keep simulated runs clearly identified and separate from real-network measurements.
+
+## Project documents
+
+- [Phase 1 handoff](voice-continuity/docs/phase1-handoff.txt) — baseline implementation, test record, run instructions, and known constraints.
+- [Phase 2a design](voice-continuity/docs/phase2a-design.txt) — architecture and early design decisions.
+- [Phase 2a addendum](voice-continuity/docs/phase2a-addendum.txt) — later decisions and corrections that take precedence where notes differ.
