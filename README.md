@@ -20,11 +20,12 @@ The central research contribution is the implementation and comparison of plugga
 | Manual send-track check | Implemented as a development control using `replaceTrack(null)` and restoring the microphone track |
 | Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
 | P1 naive threshold policy | Implemented in log-only mode; initial thresholds are 5% RTCP loss or 300 ms RTT and have not yet been tuned under controlled degradation |
+| Policy input simulator and decision log | Implemented; includes manual RTCP sliders, a replayable degrade/recover sequence, and downloadable JSON tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Not implemented yet |
 | Automatic live/async switching | Not implemented yet |
 | Record, chunk, retry, store, and deliver voice messages | Not implemented yet |
 | Unified conversation thread and delivery state | Not implemented yet |
-| Repeatable network degradation and policy evaluation | Not implemented yet |
+| Real network shaping and comparative policy evaluation | Not implemented yet |
 
 The monitor is measurement-only and P1 currently proposes modes without applying them. The manual send-track control is a verification aid, not automatic switching. The asynchronous path does not yet exist, so the current prototype cannot preserve a conversation through live-call degradation.
 
@@ -50,6 +51,8 @@ Adaptive-Voice-Continuity-Platform/
       app.js           WebRTC call, monitor, and log-only policy wiring
       monitor.js       Measurement-only network monitor; networkStats v1
       engine.js        Policy selection, history, and decision validation
+      simulator.js     Real/simulated policy input and replayable profiles
+      decision-log.js  Downloadable session and policy-transition JSON
       policies/
         p1-naive.js     Immediate loss/RTT threshold baseline
     server/

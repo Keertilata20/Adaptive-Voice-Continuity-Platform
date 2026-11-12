@@ -26,11 +26,37 @@
   </div>
   <p id="status">Not connected</p>
 
-  <h2>networkStats v1 (live, 1 s)</h2>
+  <h2>networkStats v1 (policy input, 1 s)</h2>
   <pre id="statsView">(monitor starts when the call is connected)</pre>
 
   <h2>Policy decision (log-only)</h2>
   <pre id="policyView">(policy starts when the call is connected; audio is not changed)</pre>
+
+  <div class="dev">
+    <strong>Policy input source</strong><br>
+    <label for="statsSource">Source:</label>
+    <select id="statsSource">
+      <option value="real">Real WebRTC measurements</option>
+      <option value="simulated">Simulated RTCP values</option>
+    </select>
+    <small>Simulated values replace the sender-side RTCP inputs to the policy; they do not shape the live network or audio.</small>
+    <div>
+      <label for="simLoss">Packet loss: <span id="simLossValue">0%</span></label><br>
+      <input id="simLoss" type="range" min="0" max="100" step="1" value="0">
+    </div>
+    <div>
+      <label for="simRtt">RTT: <span id="simRttValue">50 ms</span></label><br>
+      <input id="simRtt" type="range" min="0" max="1000" step="10" value="50">
+    </div>
+    <div>
+      <label for="simJitter">Jitter: <span id="simJitterValue">5 ms</span></label><br>
+      <input id="simJitter" type="range" min="0" max="100" step="1" value="5">
+    </div>
+    <button id="playScriptBtn">Replay degrade/recover sequence</button>
+    <button id="stopScriptBtn" disabled>Stop sequence</button>
+    <button id="downloadLogBtn">Download decision log</button>
+    <p id="simulatorState">Policy input: live WebRTC measurements</p>
+  </div>
 
   <h2>Debug (not part of the contract)</h2>
   <pre id="debugView">-</pre>
@@ -50,6 +76,8 @@
   <script src="monitor.js"></script>
   <script src="policies/p1-naive.js"></script>
   <script src="engine.js"></script>
+  <script src="simulator.js"></script>
+  <script src="decision-log.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

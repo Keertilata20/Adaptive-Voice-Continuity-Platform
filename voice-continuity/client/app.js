@@ -17,6 +17,7 @@
   var remoteAudio = document.getElementById('remoteAudio');
   var statsView = document.getElementById('statsView');
   var policyView = document.getElementById('policyView');
+  var downloadLogBtn = document.getElementById('downloadLogBtn');
   var debugView = document.getElementById('debugView');
   var verifyBtn = document.getElementById('verifyBtn');
   var reportBtn = document.getElementById('reportBtn');
@@ -64,12 +65,16 @@
   }
 
   function renderSample(stats, dbg) {
-    statsView.textContent = JSON.stringify(stats, roundReplacer, 2);
-    var decision = AVC.engine ? AVC.engine.evaluate(stats) : null;
+    var statsSource = AVC.simulator ? AVC.simulator.getSource() : 'real';
+    var policyStats = AVC.simulator ? AVC.simulator.apply(stats) : stats;
+    var simulatorMetadata = AVC.simulator ? AVC.simulator.getMetadata() : {};
+    statsView.textContent = JSON.stringify(policyStats, roundReplacer, 2);
+    var decision = AVC.engine ? AVC.engine.evaluate(policyStats) : null;
     if (decision) {
       policyView.textContent = 'Policy: ' + decision.policy + '\n' +
         'Proposed send mode: ' + decision.mode + '\n' +
-        'Applied send mode: ' + stats.sendMode + '\n' +
+        'Applied send mode: ' + policyStats.sendMode + '\n' +
+        'Input source: ' + statsSource + '\n' +
         'Thresholds: ' + JSON.stringify(decision.params) + '\n' +
         'Audio action: none (log-only)';
       if (decision.changed) {
@@ -77,6 +82,9 @@
           ' (log-only; audio unchanged)';
         log(message);
         if (AVC.monitor) AVC.monitor.note(message);
+        if (AVC.decisionLog) {
+          AVC.decisionLog.recordTransition(decision, policyStats, statsSource, simulatorMetadata);
+        }
       }
     }
     var rr = dbg.rawRemoteInbound || {};
@@ -108,10 +116,19 @@
     if (started) {
       var policyId = new URLSearchParams(location.search).get('policy') || 'p1-naive';
       if (AVC.engine) {
-        AVC.engine.start({
+        var policyStarted = AVC.engine.start({
           policyId: policyId,
           onEvent: log
         });
+        if (policyStarted && AVC.decisionLog) {
+          var policyInfo = AVC.engine.describe();
+          AVC.decisionLog.start({
+            policy: policyInfo.policy,
+            params: policyInfo.params,
+            statsSource: AVC.simulator ? AVC.simulator.getSource() : 'real',
+            simulator: AVC.simulator ? AVC.simulator.getMetadata() : {}
+          });
+        }
       }
       log('Monitor started (1 s ticks, measurement only)');
     }
@@ -161,6 +178,20 @@
       );
     } else {
       log('No clipboard API: select the text in the report box and copy it manually');
+    }
+  }
+
+  function handleSimulatorEvent(event) {
+    var details = event.details || {};
+    if (AVC.decisionLog) AVC.decisionLog.recordInputEvent(event.type, details);
+    if (event.type === 'source') {
+      log('Policy input source: ' + details.statsSource);
+    } else if (event.type === 'script-start') {
+      log('Started simulated sequence: ' + details.scriptId);
+    } else if (event.type === 'script-complete') {
+      log('Completed simulated sequence: ' + details.scriptId);
+    } else if (event.type === 'script-stop') {
+      log('Stopped simulated sequence: ' + details.scriptId);
     }
   }
 
@@ -506,4 +537,9 @@
   hangupBtn.addEventListener('click', hangup);
   verifyBtn.addEventListener('click', toggleVerifySend);
   reportBtn.addEventListener('click', buildReport);
+  downloadLogBtn.addEventListener('click', function () {
+    if (AVC.decisionLog && AVC.decisionLog.download()) log('Decision log downloaded');
+    else log('Decision log is available after a call starts');
+  });
+  if (AVC.simulator) AVC.simulator.start(handleSimulatorEvent);
 })();

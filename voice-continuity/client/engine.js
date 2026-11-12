@@ -82,10 +82,16 @@
     onEvent = null;
   }
 
+  function describe() {
+    if (!current) return null;
+    return { policy: current.name, params: current.params || {} };
+  }
+
   AVC.engine = {
     start: start,
     evaluate: evaluate,
     stop: stop,
+    describe: describe,
     historyLimit: HISTORY_LIMIT
   };
 })();
