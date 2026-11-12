@@ -18,23 +18,24 @@ The central research contribution is the implementation and comparison of plugga
 | WebRTC network monitor | Implemented; samples `getStats()` once per second and emits `networkStats v1` |
 | Monitor verification tools | Implemented; shows raw RTCP measurements, freshness/cadence information, and a downloadable/copyable verification report |
 | Manual send-track check | Implemented as a development control using `replaceTrack(null)` and restoring the microphone track |
-| Automatic decision engine and policies | Not implemented yet |
+| Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
+| P1 naive threshold policy | Implemented in log-only mode; initial thresholds are 5% RTCP loss or 300 ms RTT and have not yet been tuned under controlled degradation |
 | Probe data channel for recovery measurements | Not implemented yet |
 | Automatic live/async switching | Not implemented yet |
 | Record, chunk, retry, store, and deliver voice messages | Not implemented yet |
 | Unified conversation thread and delivery state | Not implemented yet |
 | Repeatable network degradation and policy evaluation | Not implemented yet |
 
-The current monitor is measurement-only. The manual send-track control is a verification aid, not automatic switching. The asynchronous path does not yet exist, so the current prototype cannot preserve a conversation through live-call degradation.
+The monitor is measurement-only and P1 currently proposes modes without applying them. The manual send-track control is a verification aid, not automatic switching. The asynchronous path does not yet exist, so the current prototype cannot preserve a conversation through live-call degradation.
 
 ## Planned system
 
 1. Measure live connection quality and probe the media path in both modes.
-2. Pass a fixed `networkStats` contract to a pluggable decision engine.
-3. Start with a simple threshold policy, then add hysteresis and trend-based variants if the working platform is on schedule.
+2. Pass a fixed `networkStats` contract to the decision engine and validate P1's logged proposals with repeatable simulated conditions.
+3. Add the probe data channel so connection recovery remains measurable when live audio pauses.
 4. When live voice degrades, record short, self-contained audio chunks and upload them with retry so the recipient can receive and play them in the same conversation.
 5. Return to live audio when the connection recovers.
-6. Compare the implemented policies using the same repeatable degradation profiles and report switching stability, transition latency, and message delivery delay.
+6. Add hysteresis and trend policies, then compare implemented policies using the same repeatable degradation profiles and report switching stability, transition latency, and message delivery delay.
 
 The first priority is a complete end-to-end handoff with one policy. Additional policy variants and evaluation depth follow after that milestone works reliably.
 
@@ -46,8 +47,11 @@ Adaptive-Voice-Continuity-Platform/
   voice-continuity/
     client/
       index.html       Prototype UI and development verification controls
-      app.js           WebRTC call and signaling client
+      app.js           WebRTC call, monitor, and log-only policy wiring
       monitor.js       Measurement-only network monitor; networkStats v1
+      engine.js        Policy selection, history, and decision validation
+      policies/
+        p1-naive.js     Immediate loss/RTT threshold baseline
     server/
       server.js        Static HTTP server and WebSocket signaling relay
     docs/

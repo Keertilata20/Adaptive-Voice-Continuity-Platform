@@ -29,6 +29,9 @@
   <h2>networkStats v1 (live, 1 s)</h2>
   <pre id="statsView">(monitor starts when the call is connected)</pre>
 
+  <h2>Policy decision (log-only)</h2>
+  <pre id="policyView">(policy starts when the call is connected; audio is not changed)</pre>
+
   <h2>Debug (not part of the contract)</h2>
   <pre id="debugView">-</pre>
 
@@ -45,6 +48,8 @@
   <audio id="remoteAudio" autoplay playsinline hidden></audio>
 
   <script src="monitor.js"></script>
+  <script src="policies/p1-naive.js"></script>
+  <script src="engine.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

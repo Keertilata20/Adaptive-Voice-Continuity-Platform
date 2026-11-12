@@ -1,10 +1,7 @@
 (function () {
   'use strict';
 
-  // Phase 1 (tunnel build) + Phase 2a step 1: monitor wiring.
-  // Added in step 1: monitor start/stop, live stats display, dev-only VERIFY
-  // button (replaceTrack), VERIFY report button.
-  // Still no modes, no engine, no policy logic.
+  // Phase 1 (tunnel build) + Phase 2a steps 1-2: monitor and log-only policy.
 
   var ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }];
   var ICE_STALL_WARN_MS = 15000;
@@ -19,6 +16,7 @@
   var logEl = document.getElementById('log');
   var remoteAudio = document.getElementById('remoteAudio');
   var statsView = document.getElementById('statsView');
+  var policyView = document.getElementById('policyView');
   var debugView = document.getElementById('debugView');
   var verifyBtn = document.getElementById('verifyBtn');
   var reportBtn = document.getElementById('reportBtn');
@@ -67,6 +65,20 @@
 
   function renderSample(stats, dbg) {
     statsView.textContent = JSON.stringify(stats, roundReplacer, 2);
+    var decision = AVC.engine ? AVC.engine.evaluate(stats) : null;
+    if (decision) {
+      policyView.textContent = 'Policy: ' + decision.policy + '\n' +
+        'Proposed send mode: ' + decision.mode + '\n' +
+        'Applied send mode: ' + stats.sendMode + '\n' +
+        'Thresholds: ' + JSON.stringify(decision.params) + '\n' +
+        'Audio action: none (log-only)';
+      if (decision.changed) {
+        var message = 'Policy decision: ' + decision.from + ' -> ' + decision.mode +
+          ' (log-only; audio unchanged)';
+        log(message);
+        if (AVC.monitor) AVC.monitor.note(message);
+      }
+    }
     var rr = dbg.rawRemoteInbound || {};
     var lines = [];
     lines.push('sample interval: ' + fmt(dbg.dtMs, ' ms') + '    skipped ticks: ' + dbg.skippedTicks);
@@ -93,11 +105,22 @@
       onSample: renderSample,
       onEvent: log
     });
-    if (started) log('Monitor started (1 s ticks, measurement only)');
+    if (started) {
+      var policyId = new URLSearchParams(location.search).get('policy') || 'p1-naive';
+      if (AVC.engine) {
+        AVC.engine.start({
+          policyId: policyId,
+          onEvent: log
+        });
+      }
+      log('Monitor started (1 s ticks, measurement only)');
+    }
   }
 
   function stopMonitor() {
     if (AVC.monitor) AVC.monitor.stop();
+    if (AVC.engine) AVC.engine.stop();
+    if (policyView) policyView.textContent = '(policy stopped)';
   }
 
   // ---------- Dev-only VERIFY: replaceTrack(null) and back ----------
