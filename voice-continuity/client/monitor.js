@@ -10,10 +10,13 @@
 
   var CFG = {
     TICK_MS: 1000,
-    // PROVISIONAL. Set after measuring the real RTCP cadence (VERIFY item 1).
-    RTCP_FRESH_MS: 7000,
-    // Scale of remote-inbound-rtp.fractionLost. 1 means 0..1 (W3C spec).
-    // If VERIFY shows 0..255, set this to 256. This is the ONLY place that knows.
+    // Same-Wi-Fi verification showed RTCP advances every ~3-7 s on both
+    // browser/browser and browser/Android. Keep a 3 s margin over that
+    // observed maximum; revisit under shaped/degraded network conditions.
+    RTCP_FRESH_MS: 10000,
+    // Tested Chrome desktop/Android getStats() values are already 0..1.
+    // If another browser returns 0..255, set this to 256. This is the ONLY place
+    // that knows the browser-specific scale.
     FRACTION_LOST_SCALE: 1,
     ROW_BUFFER: 120,      // per-tick rows kept for the VERIFY report
     CADENCE_BUFFER: 40,   // RTCP advance intervals kept
