@@ -1,0 +1,105 @@
+PHASE 2a CONTROLLED DEGRADATION TEST PLAN
+Created: 2026-11-13
+Purpose: verify real WebRTC probe response and P1 log-only decisions under
+browser-emulated packet loss and delay before adding hysteresis or modes.
+
+1. TEST TOOL AND SCOPE
+----------------------
+Use Chrome DevTools custom network-throttling profiles on ONE desktop peer.
+Current Chrome DevTools exposes WebRTC packet loss, packet queue length,
+packet reordering, and latency controls in these profiles. The test will
+shape the selected browser's WebRTC peer connection, not merely the page's
+HTTP requests. The other peer stays unshaped for comparison.
+
+This is controlled browser emulation, not a physical network impairment.
+Record the browser version and the profile settings with every report. Do
+not combine these runs with the policy simulator; select Real WebRTC
+measurements on both clients. P1 remains log-only, so it must not stop or
+alter audio.
+
+2. PREPARE PROFILES IN CHROME
+----------------------------
+On the desktop peer to be shaped:
+  1. Join a two-peer call with a second desktop browser session. Keep both
+     pages visible and connected. Do not apply shaping to the second peer.
+  2. Open DevTools on the peer to be shaped and select the Network panel.
+  3. Open DevTools Settings > Throttling > Network throttling profiles and
+     add the profiles below. Depending on DevTools layout, the Network
+     panel's throttling menu also offers Custom > Add.
+  4. Keep upload/download throughput unrestricted (or identical and very
+     high for all profiles). Change only the listed packet loss or latency.
+     Set packet queue length to 0/unlimited and packet reordering off for
+     these first isolated runs.
+  5. Select No throttling for baseline and recovery periods. Select one
+     impaired profile only for the impairment period.
+
+Profiles:
+  AVC baseline:       packet loss 0%; latency 0 ms
+  AVC loss 10%:       packet loss 10%; latency 0 ms
+  AVC delay 200 ms:   packet loss 0%; latency 200 ms
+
+If the profile editor does not accept 0 ms, use the lowest supported value
+and record it. Do not add loss and delay together yet; first establish
+which metric responds to each impairment.
+
+3. RUN EACH PROFILE AS A SEPARATE SESSION
+-----------------------------------------
+For each impaired profile, follow this exact sequence:
+  A. No throttling for 30 seconds (baseline).
+  B. Select the impaired profile for 30 seconds.
+  C. Select No throttling for 30 seconds (recovery).
+  D. Copy/download a verification report from BOTH peers and the decision
+     log from the shaped peer. Note the clock time when B and C begin.
+  E. Repeat the full call for the other impairment profile.
+
+Do not use replaceTrack(null) during these runs: first observe the effect
+of network impairment on real audio and probe measurements together.
+Use headphones. If the call disconnects or the probe closes, record the
+failure and stop that run; do not treat it as an ordinary threshold
+transition.
+
+4. PASS CHECKS AND INTERPRETATION
+---------------------------------
+For packet loss:
+  - The shaped peer's outgoing-direction probe loss should rise during B.
+  - P1 should propose ASYNC once probe loss reaches its 5% threshold.
+  - After returning to baseline, loss should fall and P1 should propose
+    LIVE again. Record transition delay and any short spikes/flapping.
+
+For latency:
+  - Probe RTT should rise during B. If the emulated latency does not drive
+    RTT above P1's 300 ms threshold, record the observed values; do not
+    claim a P1 transition was expected.
+  - RTT should return toward baseline during C, followed by a LIVE proposal
+    if the measurement falls below threshold.
+
+For both:
+  - Audio remains untouched by the log-only policy.
+  - Compare the shaped and unshaped peer reports to see whether impairment
+    is directional or affects both endpoints.
+  - If probe loss/RTT do not change when the profile is selected, mark that
+    run inconclusive and check DevTools/browser version before tuning P1.
+
+5. RECORD THESE DETAILS
+-----------------------
+  - Date, Chrome version, OS, peer roles, and whether both peers share one
+    machine or use separate machines.
+  - Exact profile values and timestamps for baseline / impairment /
+    recovery.
+  - Probe RTT, median RTT, forward loss, round-trip loss, and age.
+  - P1 transition events from the decision log, including ticks and source.
+  - Audio quality and any disconnect, probe close, or RTCP staleness.
+
+Do not tune thresholds or add hysteresis from a single run. Repeat each
+profile at least three times before treating the measurements as stable.
+
+6. OFFICIAL REFERENCES
+----------------------
+Chrome DevTools documents custom profile fields for packet loss, packet
+queue length, packet reordering, and latency, and states that packet-related
+parameters can throttle WebRTC applications:
+https://developer.chrome.com/docs/devtools/settings/throttling
+
+Chromium's NetworkConditions definition describes packet loss and queue
+length as WebRTC conditions and latency as channel round-trip latency:
+https://chromium.googlesource.com/chromium/src/+/HEAD/services/network/public/mojom/network_context.mojom

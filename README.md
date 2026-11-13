@@ -25,7 +25,8 @@ The central research contribution is the implementation and comparison of plugga
 | Automatic live/async switching | Not implemented yet |
 | Record, chunk, retry, store, and deliver voice messages | Not implemented yet |
 | Unified conversation thread and delivery state | Not implemented yet |
-| Real network shaping and comparative policy evaluation | Not implemented yet |
+| Controlled WebRTC degradation testing | Test plan documented; loss and delay runs not yet performed |
+| Comparative policy evaluation | Not implemented yet |
 
 The monitor is measurement-only and P1 currently proposes modes without applying them. The manual send-track control is a verification aid, not automatic switching. The asynchronous path does not yet exist, so the current prototype cannot preserve a conversation through live-call degradation.
 
@@ -108,3 +109,4 @@ Open the printed HTTPS URL on the phone and join the same room. The tunnel carri
 - [Phase 2a design](voice-continuity/docs/phase2a-design.txt) — architecture and early design decisions.
 - [Phase 2a addendum](voice-continuity/docs/phase2a-addendum.txt) — later decisions and corrections that take precedence where notes differ.
 - [Phase 2a verification record — 2026-11-13](voice-continuity/docs/phase2a-verification-2026-11-13.txt) — desktop and phone probe pause/resume observations plus the replayable P1 simulator result.
+- [Controlled degradation test plan](voice-continuity/docs/phase2a-controlled-degradation-plan.txt) — repeatable Chrome DevTools packet-loss and delay profiles for one shaped desktop peer.
