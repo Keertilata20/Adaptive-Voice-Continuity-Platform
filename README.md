@@ -20,8 +20,8 @@ The central research contribution is the implementation and comparison of plugga
 | Manual send-track check | Implemented as a development control using `replaceTrack(null)` and restoring the microphone track |
 | Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
 | P1 naive threshold policy | Implemented in log-only mode; initially switches at 5% loss or 300 ms RTT, using probe measurements when open and fresh RTCP otherwise; thresholds are not yet tuned under controlled degradation |
-| Policy input simulator and decision log | Implemented; includes manual loss/RTT/jitter sliders, a replayable degrade/recover sequence, and downloadable JSON tagged with real/simulated input source |
-| Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; provides per-direction RTT, loss, jitter, and staleness fields in `networkStats v1`; P1 uses it while open |
+| Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
+| Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
 | Automatic live/async switching | Not implemented yet |
 | Record, chunk, retry, store, and deliver voice messages | Not implemented yet |
 | Unified conversation thread and delivery state | Not implemented yet |
@@ -32,7 +32,7 @@ The monitor is measurement-only and P1 currently proposes modes without applying
 ## Planned system
 
 1. Measure live connection quality and probe the media path in both modes.
-2. Validate P1's logged proposals with repeatable simulated conditions.
+2. Validate P1's logged proposals with repeatable simulated conditions. (Initial sequence verified; see the dated test record.)
 3. Use the probe channel to detect recovery while live audio is paused, then connect P1 decisions to the mode controller.
 4. When live voice degrades, record short, self-contained audio chunks and upload them with retry so the recipient can receive and play them in the same conversation.
 5. Return to live audio when the connection recovers.
@@ -91,7 +91,7 @@ Open the printed HTTPS URL on the phone and join the same room. The tunnel carri
 - There is no TURN service, ICE restart, automatic fallback, or asynchronous voice delivery yet.
 - Probe messages are intentionally small. They help detect delay, packet loss, and outages but do not prove that the path can carry usable live audio bandwidth.
 - The server keeps rooms in memory and is intended for a two-peer prototype, not production use.
-- Browser/device coverage is limited; the recorded phone test used Android and Brave. Keep both clients visible during monitor experiments because background tabs and phone screen locking can throttle activity.
+- Browser/device coverage is limited; the latest phone probe check used Chrome on Android. Keep both clients visible during monitor experiments because background tabs and phone screen locking can throttle activity.
 - Simulated or injected degradation can help validate policy logic, but it is not evidence of performance under real network shaping. The evaluation method still needs to be verified and documented.
 
 ## Development notes
@@ -107,3 +107,4 @@ Open the printed HTTPS URL on the phone and join the same room. The tunnel carri
 - [Phase 1 handoff](voice-continuity/docs/phase1-handoff.txt) — baseline implementation, test record, run instructions, and known constraints.
 - [Phase 2a design](voice-continuity/docs/phase2a-design.txt) — architecture and early design decisions.
 - [Phase 2a addendum](voice-continuity/docs/phase2a-addendum.txt) — later decisions and corrections that take precedence where notes differ.
+- [Phase 2a verification record — 2026-11-13](voice-continuity/docs/phase2a-verification-2026-11-13.txt) — desktop and phone probe pause/resume observations plus the replayable P1 simulator result.

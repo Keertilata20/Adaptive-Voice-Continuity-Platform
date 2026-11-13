@@ -1,0 +1,69 @@
+PHASE 2a VERIFICATION RECORD
+Date: 2026-11-13
+Scope: probe pause/resume checks and deterministic P1 simulator sequence
+
+1. DEVICE TESTS: PROBE REMAINS ACTIVE WHILE AUDIO SENDER IS PAUSED
+------------------------------------------------------------------
+Both tests used the app's verification control, which calls
+RTCRtpSender.replaceTrack(null) and restores the microphone track. The
+reports show the sender's outbound packet count plateauing during the pause
+and increasing again after restoration. The probe data channel stayed open
+and continued producing fresh RTT samples during each observed pause.
+
+Desktop-to-desktop
+  - Two Chrome 157 desktop clients on Windows, same call and same Wi-Fi.
+  - Both endpoint reports showed the probe channel opening at 200 ms
+    intervals.
+  - The two clients paused and resumed their audio senders separately.
+    The observed pauses were about 40 seconds and 30 seconds.
+  - During the pauses, probe sample age remained around 200 ms and probe
+    loss remained 0 in the reports. RTCP became stale on the paused sending
+    direction while the probe remained active; RTCP freshened after media
+    sending resumed.
+
+Desktop-to-phone
+  - Chrome 157 on Windows and Chrome 156 Mobile on Android 10, same call
+    and same Wi-Fi.
+  - Both reports showed the probe channel open. The desktop paused and
+    resumed its sender for about 22 seconds; the phone did so for about
+    11 seconds.
+  - During the pauses, probe sample age stayed around 170–190 ms and
+    reported probe loss remained 0. Audio sender packet counts plateaued
+    during each pause and rose after resume.
+  - The phone report ended roughly one second after its sender resumed, so
+    the phone's post-resume observation is brief.
+
+Interpretation and limits
+  - These reports support the plumbing claim that a live probe continues
+    over the established peer connection while audio sending is paused.
+  - Both device pairs were on the same Wi-Fi. These checks do not establish
+    behavior on mobile data, under packet shaping, or through a long outage.
+  - Probe payloads are small; these results do not establish that the path
+    can carry usable live audio bandwidth.
+
+2. SIMULATED POLICY SEQUENCE
+----------------------------
+Ran the existing simulator, P1 policy, and decision engine modules through
+a lightweight module-level harness with the replayable degrade-recover-v1
+profile for all 28 one-second samples. This did not alter or measure the
+live WebRTC path.
+
+  Ticks 1–8:   0% loss, 50 ms RTT, 5 ms jitter -> LIVE
+  Ticks 9–20:  8% loss, 450 ms RTT, 50 ms jitter -> ASYNC
+  Ticks 21–28: 0% loss, 50 ms RTT, 5 ms jitter -> LIVE
+
+Observed transitions:
+  tick 9:  LIVE -> ASYNC
+  tick 21: ASYNC -> LIVE
+
+Result: the simulator applies its sequence and P1 emits the expected
+log-only decisions at the first degraded and first recovered samples. The
+simulator verifies policy wiring and threshold behavior only; it is not
+evidence of real network performance. P1 is still an immediate threshold
+baseline without hysteresis, and automatic mode switching is not enabled.
+
+3. NEXT VALIDATION
+------------------
+Run controlled packet loss/delay shaping on a desktop pair, record probe
+and audio behavior through degradation and recovery, then decide on
+hysteresis before connecting policy decisions to the mode controller.
