@@ -1,0 +1,68 @@
+PHASE 2a SHAPED TEST AND HYSTERESIS RECORD
+Date: 2026-11-14
+
+1. PHONE–DESKTOP SHAPED RUN
+---------------------------
+The user ran Chrome DevTools packet-loss and latency profiles on the
+desktop peer while the Android phone peer remained unshaped. AVC used real
+WebRTC measurements. The desktop report identifies Windows / Chrome 157;
+the phone report identifies Android 10 / Chrome Mobile 156.
+
+Observed evidence:
+  - Desktop RTCP reached fractionLost 0.15625 (15.6%), 356 packets lost,
+    and RTT 6.241 s.
+  - Phone RTCP reached RTT 5.914 s and 1,639 packets lost. The phone's
+    latest fractionLost was 0, but its earlier RTCP intervals showed loss
+    as high as 0.996; RTCP became stale during the run.
+  - The phone's probe rows showed RTT in the seconds and substantial probe
+    loss during parts of the impairment. Probe sample age also grew to
+    several seconds, indicating delayed/missing echoes.
+  - The phone-side decision log recorded LIVE -> ASYNC -> LIVE -> ASYNC
+    proposals from real inputs. Audio remained under manual control because
+    P1 is still log-only.
+
+The user reports using both 10% packet loss and 200 ms latency settings.
+The app reports do not contain DevTools profile metadata or exact phase
+timestamps, so they establish strong network impairment during the session
+but cannot attribute each spike to one profile or precisely delimit the
+loss and delay phases. The two decision-log files supplied for this run
+were duplicate copies of the phone-side log. The separate endpoint reports
+provide the desktop and phone measurements.
+
+2. POLICY CHANGE: PERSISTENCE PLUS HYSTERESIS
+---------------------------------------------
+The earlier P1 switched immediately at loss >= 5% or RTT >= 300 ms and
+used the same boundary to return to LIVE. This can react to one transient
+sample and oscillate while an impaired path fluctuates around a threshold.
+
+P1 now uses:
+  Degrade: loss >= 5% OR RTT >= 300 ms for 3 consecutive samples.
+  Recover: all available loss/RTT values are below 2% / 200 ms for 5
+           consecutive samples; at least one valid measurement is required.
+  Deadband: values between the degrade and recovery thresholds preserve
+            the current proposed mode and reset the recovery streak.
+  Missing/stale RTCP with no probe evidence: preserve mode and clear streaks.
+
+All streaks are one-second monitor samples. On an open but stale probe, the
+policy uses round-trip timeout loss and does not use stale RTT. This policy
+still only logs proposals; it does not change audio tracks.
+
+3. DETERMINISTIC SIMULATOR EXPECTATION
+-------------------------------------
+The existing degrade-recover-v1 script has 8 baseline, 12 degraded, then
+8 recovered samples. With the revised 3/5 persistence settings, expected
+transitions are:
+  tick 11: LIVE -> ASYNC (third consecutive degraded sample)
+  tick 25: ASYNC -> LIVE (fifth consecutive recovered sample)
+
+The simulator verifies threshold wiring and persistence behavior. It does
+not model real audio quality or establish network performance.
+
+4. NEXT VALIDATION
+------------------
+Replay the simulator and verify the expected ticks. Then repeat shaped
+phone–desktop runs with distinct baseline, loss, delay, and recovery phase
+timestamps and the updated policy. Compare whether the mode proposals stay
+stable while the impairment is active and recover only after sustained
+good measurements. Keep automatic audio switching disabled until these
+results are reviewed.
