@@ -17,6 +17,9 @@
   var remoteAudio = document.getElementById('remoteAudio');
   var statsView = document.getElementById('statsView');
   var policyView = document.getElementById('policyView');
+  var localModeStatus = document.getElementById('localModeStatus');
+  var peerModeStatus = document.getElementById('peerModeStatus');
+  var modeMismatch = document.getElementById('modeMismatch');
   var downloadLogBtn = document.getElementById('downloadLogBtn');
   var debugView = document.getElementById('debugView');
   var verifyBtn = document.getElementById('verifyBtn');
@@ -38,6 +41,18 @@
   var probeSession = null;
   var verifyDetached = false;
   var verifyTouched = false;
+
+  function renderModes(state) {
+    if (!state) return;
+    localModeStatus.textContent = 'You -> peer: ' + state.localMode + ' (proposed; log-only)';
+    peerModeStatus.textContent = 'Peer -> you: ' + (state.peerMode || 'unknown');
+    modeMismatch.hidden = !state.peerMode || state.peerMode === state.localMode;
+  }
+
+  if (AVC.modes) AVC.modes.start({
+    send: function (message) { send(message); },
+    onChange: renderModes
+  });
 
   function log(msg) {
     var t = new Date().toLocaleTimeString();
@@ -86,6 +101,7 @@
         if (AVC.decisionLog) {
           AVC.decisionLog.recordTransition(decision, policyStats, statsSource, simulatorMetadata);
         }
+        if (AVC.modes) AVC.modes.setLocalMode(decision.mode, statsSource);
       }
     }
     var rr = dbg.rawRemoteInbound || {};
@@ -379,6 +395,7 @@
         logSelectedPair(conn);
         scheduleAudioCheck(conn);
         startMonitor(conn);
+        if (AVC.modes) AVC.modes.announceCurrent();
         verifyBtn.disabled = false;
       } else if (conn.connectionState === 'connecting') {
         setStatus('Connecting...');
@@ -471,9 +488,15 @@
       case 'candidate':
         await handleCandidate(msg);
         break;
+      case 'mode':
+        if (AVC.modes && AVC.modes.receive(msg)) {
+          log('Peer announced mode: ' + msg.mode + ' (seq ' + msg.seq + ')');
+        }
+        break;
       case 'peer-left':
         log('Peer left');
         closePeer();
+        if (AVC.modes) AVC.modes.reset();
         setStatus('Peer left. Waiting for the other peer...');
         break;
       case 'room-full':
@@ -535,6 +558,7 @@
 
   function cleanup() {
     closePeer();
+    if (AVC.modes) AVC.modes.reset();
     if (localStream) {
       localStream.getTracks().forEach(function (t) { t.stop(); });
       localStream = null;

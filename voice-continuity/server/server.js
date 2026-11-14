@@ -13,7 +13,7 @@ const WebSocket = require('ws');
 const PORT = process.env.PORT || 3000;
 const CLIENT_DIR = path.join(__dirname, '..', 'client');
 const MAX_PEERS = 2;
-const RELAY_TYPES = ['offer', 'answer', 'candidate'];
+const RELAY_TYPES = ['offer', 'answer', 'candidate', 'mode'];
 const HEARTBEAT_MS = 25000;
 
 const MIME = {

@@ -20,9 +20,10 @@ The central research contribution is the implementation and comparison of plugga
 | Manual send-track check | Implemented as a development control using `replaceTrack(null)` and restoring the microphone track |
 | Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
 | P1 threshold policy | Implemented in log-only mode; requires 3 consecutive degraded samples to propose ASYNC and 5 recovered samples to propose LIVE, with separate recovery thresholds; first shaped phone–desktop run recorded |
+| Mode controller and peer announcements | Implemented in verification mode; shows local proposal and peer-announced direction over WebSocket; audio tracks remain unchanged |
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
-| Automatic live/async switching | Not implemented yet |
+| Automatic live/async audio switching | Not implemented; mode proposals are announced for verification only |
 | Record, chunk, retry, store, and deliver voice messages | Not implemented yet |
 | Unified conversation thread and delivery state | Not implemented yet |
 | Controlled WebRTC degradation testing | First shaped phone–desktop run produced large loss/RTT spikes and repeated log-only mode proposals; see dated record |
@@ -53,6 +54,7 @@ Adaptive-Voice-Continuity-Platform/
       monitor.js       Measurement-only network monitor; networkStats v1
       probe.js         Bidirectional low-rate data-channel measurements
       engine.js        Policy selection, history, and decision validation
+      modes.js         Log-only mode state and peer announcements
       simulator.js     Real/simulated policy input and replayable profiles
       decision-log.js  Downloadable session and policy-transition JSON
       policies/

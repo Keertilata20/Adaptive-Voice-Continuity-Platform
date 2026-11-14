@@ -32,6 +32,13 @@
   <h2>Policy decision (log-only)</h2>
   <pre id="policyView">(policy starts when the call is connected; audio is not changed)</pre>
 
+  <div class="dev" id="modeStatus" aria-live="polite">
+    <strong>Conversation modes (announced; audio unchanged)</strong><br>
+    <span id="localModeStatus">You → peer: LIVE (proposed)</span><br>
+    <span id="peerModeStatus">Peer → you: unknown</span>
+    <p id="modeMismatch" hidden>Directions differ</p>
+  </div>
+
   <div class="dev">
     <strong>Policy input source</strong><br>
     <label for="statsSource">Source:</label>
@@ -77,6 +84,7 @@
   <script src="probe.js"></script>
   <script src="policies/p1-naive.js"></script>
   <script src="engine.js"></script>
+  <script src="modes.js"></script>
   <script src="simulator.js"></script>
   <script src="decision-log.js"></script>
   <script src="app.js"></script>
