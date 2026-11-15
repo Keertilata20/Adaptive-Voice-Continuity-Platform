@@ -23,6 +23,7 @@
     var active = false;
     var stopping = false;
     var seq = 0;
+    var previousStopRequestedAt = null;
 
     function emit(type, details) {
       onEvent({ type: type, details: details || {} });
@@ -40,6 +41,9 @@
       }
       var thisRecorder = recorder;
       var startedAt = Date.now();
+      var restartOverheadMs = previousStopRequestedAt === null ? null :
+        Math.max(0, startedAt - previousStopRequestedAt);
+      previousStopRequestedAt = null;
       var parts = [];
       var failed = false;
       thisRecorder.ondataavailable = function (event) {
@@ -54,15 +58,18 @@
       };
       thisRecorder.onstop = function () {
         var endedAt = Date.now();
+        var stopRequestedAt = thisRecorder._avcStopRequestedAt || endedAt;
         if (parts.length) {
           var blob = new Blob(parts, { type: thisRecorder.mimeType || mimeType || 'application/octet-stream' });
           if (blob.size) {
             seq += 1;
             onChunk({ seq: seq, blob: blob, mimeType: blob.type, size: blob.size,
-              tStart: startedAt, tEnd: endedAt, durationMs: endedAt - startedAt });
+              tStart: startedAt, tEnd: stopRequestedAt,
+              durationMs: Math.max(0, stopRequestedAt - startedAt) });
           }
         }
         if (active && !stopping) {
+          previousStopRequestedAt = stopRequestedAt;
           startChunk();
         } else {
           recorder = null;
@@ -72,9 +79,13 @@
       };
       try {
         thisRecorder.start();
-        emit('chunk-start', { seq: seq + 1, tStart: startedAt });
+        emit('chunk-start', { seq: seq + 1, tStart: startedAt,
+          restartOverheadMs: restartOverheadMs });
         timer = setTimeout(function () {
-          if (thisRecorder.state === 'recording') thisRecorder.stop();
+          if (thisRecorder.state === 'recording') {
+            thisRecorder._avcStopRequestedAt = Date.now();
+            thisRecorder.stop();
+          }
         }, chunkMs);
       } catch (err) {
         active = false;
@@ -107,7 +118,10 @@
         active = false;
         stopping = true;
         clearTimeout(timer);
-        if (recorder && recorder.state === 'recording') recorder.stop();
+        if (recorder && recorder.state === 'recording') {
+          recorder._avcStopRequestedAt = Date.now();
+          recorder.stop();
+        }
         else {
           recorder = null;
           stopping = false;

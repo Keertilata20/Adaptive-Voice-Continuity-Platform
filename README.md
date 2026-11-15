@@ -21,7 +21,7 @@ The central research contribution is the implementation and comparison of plugga
 | Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
 | P1 threshold policy | Implemented in log-only mode; requires 3 consecutive degraded samples to propose ASYNC and 5 recovered samples to propose LIVE, with separate recovery thresholds; first shaped phone–desktop run recorded |
 | Mode controller and peer announcements | Implemented in verification mode; desktop simulator proposals were observed on the phone; audio tracks remain unchanged |
-| Manual async voice recording | Local prototype verified by user on desktop Chrome and Android Chrome; separate chunks played in-page and after download; no transfer or delivery yet |
+| Manual async voice recording | Local prototype verified by user on desktop Chrome and Android Chrome; separate chunks played in-page and after download; session/restart metrics added for long-run checks; no transfer or delivery yet |
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
 | Automatic live/async audio switching | Not implemented; mode proposals are announced for verification only |

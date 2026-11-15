@@ -28,6 +28,7 @@
   var recordChunksBtn = document.getElementById('recordChunksBtn');
   var stopChunksBtn = document.getElementById('stopChunksBtn');
   var recordingStatus = document.getElementById('recordingStatus');
+  var recordingMetrics = document.getElementById('recordingMetrics');
   var recordedChunks = document.getElementById('recordedChunks');
 
   var VERIFY_BTN_STOP = 'VERIFY: stop sending (replaceTrack(null))';
@@ -46,8 +47,32 @@
   var verifyDetached = false;
   var verifyTouched = false;
   var chunkUrls = [];
+  var recorderMetrics = null;
+
+  function renderRecordingMetrics() {
+    if (!recorderMetrics) {
+      recordingMetrics.textContent = 'No recording metrics yet.';
+      return;
+    }
+    var elapsedMs = Date.now() - recorderMetrics.startedAt;
+    var avgRestartMs = recorderMetrics.restartCount ?
+      (recorderMetrics.restartTotalMs / recorderMetrics.restartCount).toFixed(1) : 'n/a';
+    recordingMetrics.textContent = 'Elapsed: ' + (elapsedMs / 1000).toFixed(1) + ' s' +
+      ' | chunks: ' + recorderMetrics.chunks +
+      ' | captured: ' + (recorderMetrics.audioMs / 1000).toFixed(1) + ' s' +
+      ' | data: ' + recorderMetrics.bytes + ' bytes' +
+      ' | recorder restart overhead avg/max: ' + avgRestartMs + '/' +
+        (recorderMetrics.restartCount ? recorderMetrics.maxRestartMs.toFixed(1) : 'n/a') + ' ms' +
+      ' | recorder errors: ' + recorderMetrics.errors;
+  }
 
   function handleRecordedChunk(chunk) {
+    if (recorderMetrics) {
+      recorderMetrics.chunks += 1;
+      recorderMetrics.audioMs += chunk.durationMs;
+      recorderMetrics.bytes += chunk.size;
+      renderRecordingMetrics();
+    }
     var url = URL.createObjectURL(chunk.blob);
     chunkUrls.push(url);
     var item = document.createElement('section');
@@ -72,20 +97,36 @@
 
   function handleRecordingEvent(event) {
     if (event.type === 'started') {
+      recorderMetrics = { startedAt: Date.now(), chunks: 0, audioMs: 0, bytes: 0,
+        restartCount: 0, restartTotalMs: 0, maxRestartMs: 0, errors: 0 };
+      renderRecordingMetrics();
       recordingStatus.textContent = 'Recording microphone into separate chunks (' +
         (event.details.chunkMs / 1000) + ' s each).';
       recordChunksBtn.disabled = true;
       stopChunksBtn.disabled = false;
       log('Async chunk recording started (' + event.details.mimeType + ')');
+    } else if (event.type === 'chunk-start' && event.details.restartOverheadMs !== null) {
+      var gap = event.details.restartOverheadMs;
+      if (recorderMetrics) {
+        recorderMetrics.restartCount += 1;
+        recorderMetrics.restartTotalMs += gap;
+        recorderMetrics.maxRestartMs = Math.max(recorderMetrics.maxRestartMs, gap);
+        renderRecordingMetrics();
+      }
+      log('Recorder boundary ' + (event.details.seq - 1) + ' -> ' + event.details.seq +
+        ': stop-request-to-next-start ' + gap + ' ms (estimate, not audio-gap measurement)');
     } else if (event.type === 'stopped') {
       recordingStatus.textContent = 'Recording stopped. Download any chunks you want to keep.';
       recordChunksBtn.disabled = !localStream || !pc || pc.connectionState !== 'connected';
       stopChunksBtn.disabled = true;
+      renderRecordingMetrics();
       log('Async chunk recording stopped (' + event.details.chunks + ' chunks total)');
     } else if (event.type === 'error') {
+      if (recorderMetrics) recorderMetrics.errors += 1;
       recordingStatus.textContent = 'Recording error: ' + event.details.message;
       recordChunksBtn.disabled = !localStream || !pc || pc.connectionState !== 'connected';
       stopChunksBtn.disabled = true;
+      renderRecordingMetrics();
       log('Async chunk recorder error: ' + event.details.message);
     }
   }
