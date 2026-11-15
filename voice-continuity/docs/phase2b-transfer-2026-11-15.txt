@@ -1,0 +1,63 @@
+PHASE 2b: MANUAL PEER CHUNK TRANSFER PROTOTYPE
+Date: 2026-11-15
+
+SCOPE
+-----
+The local recorder passed user-run desktop Chrome and Android Chrome checks,
+including 10-minute sessions. This prototype adds an explicit per-chunk Send
+action so one selected local chunk can be relayed to the other peer and played
+or downloaded there. It is intentionally separate from automatic policy
+switching and has not yet been verified in a browser session.
+
+TRANSFER FLOW
+-------------
+1. The sender clicks Send to peer on one recorded local chunk.
+2. The browser encodes the chunk as base64 in a voice-chunk JSON message.
+3. The two-peer room server validates metadata, type, base64, and size, then
+   forwards the message to the other connected peer. It does not write audio
+   to disk or retain it in a room queue.
+4. The receiving page validates the decoded byte count, creates a local Blob
+   URL, and displays a player and download link.
+5. After displaying the received item, the receiver sends voice-ack. The
+   sender then displays Acknowledged by peer.
+6. If no ack arrives, the sender retries up to three attempts at 1.8-second
+   intervals. The receiver deduplicates recently seen message IDs and repeats
+   the ack for a duplicate delivery.
+
+BOUNDS AND LIMITATIONS
+----------------------
+- Transfer is user initiated and one chunk at a time; recording does not
+  trigger sends.
+- Server accepts audio/webm, audio/ogg, and audio/mp4 chunks up to 192 KiB;
+  duration must be at most 10 seconds. WebSocket incoming messages are capped
+  at 320 KiB.
+- The current 3-second recorder chunks are about 45-50 KiB in the tested
+  desktop run, below the transfer limit.
+- Base64 adds transfer overhead. The server forwards data transiently; neither
+  server storage nor offline delivery is implemented.
+- The acknowledgement means the recipient page decoded and rendered the
+  chunk in its current session. It does not mean the recipient played,
+  downloaded, or permanently saved it.
+- Retry is short and in-memory. It does not survive page refresh, lost
+  signaling connection, or a peer coming online later. The sender can retry
+  manually by clicking Send again.
+- Received chunks exist only in the receiving page until downloaded. No
+  ordering/thread history is persisted across reloads.
+- Chunk retry and de-duplication are best-effort prototype behavior; the
+  implementation is not yet evaluated under packet loss or constrained
+  bandwidth.
+
+MANUAL VERIFICATION (PENDING)
+-----------------------------
+1. Start the server and join the same room from two desktop Chrome pages.
+2. Record at least two chunks on one page. Send a chunk and confirm the other
+   page displays the received item and the sender shows acknowledgement.
+3. Play and download it on the receiving page; confirm the saved audio plays.
+4. Send two different chunks and confirm their displayed sequence numbers
+   match the sender's selections.
+5. Repeat with desktop Chrome and Android Chrome as the two peers.
+6. Record any timeout, duplicate, ordering, playback, or download issue.
+
+Do not treat implemented retry logic as verified until the manual checks are
+completed. Only after that should the transfer be exercised under a controlled
+network impairment profile and considered for policy-triggered use.

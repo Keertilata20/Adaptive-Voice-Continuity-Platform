@@ -30,6 +30,7 @@
   var recordingStatus = document.getElementById('recordingStatus');
   var recordingMetrics = document.getElementById('recordingMetrics');
   var recordedChunks = document.getElementById('recordedChunks');
+  var receivedChunks = document.getElementById('receivedChunks');
 
   var VERIFY_BTN_STOP = 'VERIFY: stop sending (replaceTrack(null))';
   var VERIFY_BTN_RESUME = 'VERIFY: resume sending (replaceTrack(mic))';
@@ -48,6 +49,9 @@
   var verifyTouched = false;
   var chunkUrls = [];
   var recorderMetrics = null;
+  var pendingVoiceTransfers = Object.create(null);
+  var receivedVoiceTransfers = Object.create(null);
+  var receivedVoiceOrder = [];
 
   function renderRecordingMetrics() {
     if (!recorderMetrics) {
@@ -87,10 +91,20 @@
     download.href = url;
     download.download = 'avc-voice-chunk-' + String(chunk.seq).padStart(3, '0') + '.' + ext;
     download.textContent = 'Download chunk ' + chunk.seq;
+    var transferStatus = document.createElement('span');
+    var sendChunkBtn = document.createElement('button');
+    sendChunkBtn.type = 'button';
+    sendChunkBtn.textContent = 'Send to peer';
+    transferStatus.textContent = ' Not sent';
+    sendChunkBtn.addEventListener('click', function () {
+      sendVoiceChunk(chunk, transferStatus, sendChunkBtn);
+    });
     item.appendChild(title);
     item.appendChild(audio);
     item.appendChild(document.createElement('br'));
     item.appendChild(download);
+    item.appendChild(sendChunkBtn);
+    item.appendChild(transferStatus);
     recordedChunks.appendChild(item);
     recordingStatus.textContent = 'Recorded ' + chunk.seq + ' chunk(s). Download them to keep a copy.';
   }
@@ -137,6 +151,131 @@
     recordedChunks.textContent = '';
   }
 
+  function failVoiceTransfer(messageId, message) {
+    var transfer = pendingVoiceTransfers[messageId];
+    if (!transfer) return;
+    clearTimeout(transfer.timer);
+    transfer.status.textContent = ' Failed: ' + message;
+    transfer.button.disabled = false;
+    delete pendingVoiceTransfers[messageId];
+    log('Voice chunk ' + transfer.seq + ' transfer failed: ' + message);
+  }
+
+  function attemptVoiceTransfer(transfer) {
+    if (!pendingVoiceTransfers[transfer.messageId]) return;
+    if (transfer.attempts >= 3) {
+      failVoiceTransfer(transfer.messageId, 'peer did not acknowledge after 3 attempts');
+      return;
+    }
+    transfer.attempts += 1;
+    if (!send({ type: 'voice-chunk', messageId: transfer.messageId, payload: transfer.payload })) {
+      failVoiceTransfer(transfer.messageId, 'signaling connection is unavailable');
+      return;
+    }
+    transfer.status.textContent = ' Sending (attempt ' + transfer.attempts + '/3)';
+    transfer.timer = setTimeout(function () { attemptVoiceTransfer(transfer); }, 1800);
+  }
+
+  function sendVoiceChunk(chunk, status, button) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      status.textContent = ' Signaling is not connected.';
+      return;
+    }
+    if (chunk.size > 192 * 1024) {
+      status.textContent = ' Too large to send (192 KiB limit).';
+      return;
+    }
+    button.disabled = true;
+    status.textContent = ' Preparing chunk…';
+    var reader = new FileReader();
+    reader.onerror = function () {
+      status.textContent = ' Could not read this audio chunk.';
+      button.disabled = false;
+    };
+    reader.onload = function () {
+      var dataUrl = String(reader.result || '');
+      var comma = dataUrl.indexOf(',');
+      if (comma < 0) {
+        status.textContent = ' Could not encode this audio chunk.';
+        button.disabled = false;
+        return;
+      }
+      var messageId = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2);
+      var transfer = {
+        messageId: messageId,
+        seq: chunk.seq,
+        payload: {
+          seq: chunk.seq,
+          durationMs: chunk.durationMs,
+          mimeType: chunk.mimeType,
+          size: chunk.size,
+          base64: dataUrl.slice(comma + 1)
+        },
+        status: status,
+        button: button,
+        attempts: 0,
+        timer: null
+      };
+      pendingVoiceTransfers[messageId] = transfer;
+      attemptVoiceTransfer(transfer);
+    };
+    reader.readAsDataURL(chunk.blob);
+  }
+
+  function receiveVoiceChunk(message) {
+    if (receivedVoiceTransfers[message.messageId]) {
+      send({ type: 'voice-ack', messageId: message.messageId });
+      return;
+    }
+    try {
+      var payload = message.payload || {};
+      var binary = atob(payload.base64 || '');
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      if (bytes.length !== payload.size || !bytes.length) throw new Error('chunk size check failed');
+      var blob = new Blob([bytes], { type: payload.mimeType });
+      var url = URL.createObjectURL(blob);
+      var item = document.createElement('section');
+      var title = document.createElement('p');
+      var audio = document.createElement('audio');
+      var download = document.createElement('a');
+      var ext = /ogg/i.test(payload.mimeType) ? 'ogg' : (/mp4/i.test(payload.mimeType) ? 'm4a' : 'webm');
+      title.textContent = 'Received chunk ' + payload.seq + ' — ' +
+        (payload.durationMs / 1000).toFixed(1) + ' s, ' + payload.size + ' bytes';
+      audio.controls = true;
+      audio.preload = 'metadata';
+      audio.src = url;
+      download.href = url;
+      download.download = 'avc-received-chunk-' + String(payload.seq).padStart(3, '0') + '.' + ext;
+      download.textContent = 'Download received chunk';
+      item.appendChild(title);
+      item.appendChild(audio);
+      item.appendChild(document.createElement('br'));
+      item.appendChild(download);
+      if (!receivedVoiceOrder.length) receivedChunks.textContent = '';
+      receivedChunks.appendChild(item);
+      receivedVoiceTransfers[message.messageId] = true;
+      receivedVoiceOrder.push(message.messageId);
+      if (receivedVoiceOrder.length > 100) {
+        delete receivedVoiceTransfers[receivedVoiceOrder.shift()];
+      }
+      send({ type: 'voice-ack', messageId: message.messageId });
+      log('Received voice chunk ' + payload.seq + ' and acknowledged receipt');
+    } catch (err) {
+      log('Could not receive voice chunk: ' + err.message);
+    }
+  }
+
+  function handleVoiceAck(messageId) {
+    var transfer = pendingVoiceTransfers[messageId];
+    if (!transfer) return;
+    clearTimeout(transfer.timer);
+    transfer.status.textContent = ' Acknowledged by peer';
+    transfer.button.disabled = true;
+    delete pendingVoiceTransfers[messageId];
+    log('Peer acknowledged voice chunk ' + transfer.seq);
+  }
+
   var asyncRecorder = AVC.asyncRecorder ? AVC.asyncRecorder.create({
     chunkMs: 3000,
     onChunk: handleRecordedChunk,
@@ -168,7 +307,9 @@
   function send(obj) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(obj));
+      return true;
     }
+    return false;
   }
 
   // ---------- Monitor display ----------
@@ -594,6 +735,15 @@
         if (AVC.modes && AVC.modes.receive(msg)) {
           log('Peer announced mode: ' + msg.mode + ' (seq ' + msg.seq + ')');
         }
+        break;
+      case 'voice-chunk':
+        receiveVoiceChunk(msg);
+        break;
+      case 'voice-ack':
+        handleVoiceAck(msg.messageId);
+        break;
+      case 'voice-error':
+        failVoiceTransfer(msg.messageId, msg.message || 'server rejected the chunk');
         break;
       case 'peer-left':
         log('Peer left');

@@ -1,8 +1,7 @@
 'use strict';
 
-// Phase 1: static file server + WebSocket signaling relay.
-// No adaptation logic. The server only pairs two peers in a room and
-// forwards offer / answer / ICE candidate messages between them.
+// Static file server, WebSocket signaling relay, and transient voice-chunk relay.
+// No adaptation logic or durable voice-message storage.
 // Tunnel build: adds a ping/pong heartbeat so dead or idle sockets are detected.
 
 const http = require('http');
@@ -15,6 +14,8 @@ const CLIENT_DIR = path.join(__dirname, '..', 'client');
 const MAX_PEERS = 2;
 const RELAY_TYPES = ['offer', 'answer', 'candidate', 'mode'];
 const HEARTBEAT_MS = 25000;
+const MAX_VOICE_BYTES = 192 * 1024;
+const ALLOWED_AUDIO_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -61,7 +62,7 @@ const httpServer = http.createServer(function (req, res) {
 
 // ---------- WebSocket signaling ----------
 
-const wss = new WebSocket.Server({ server: httpServer });
+const wss = new WebSocket.Server({ server: httpServer, maxPayload: 320 * 1024 });
 const rooms = new Map(); // roomId -> array of ws (max 2)
 
 function sendJson(ws, obj) {
@@ -76,6 +77,58 @@ function otherPeer(ws) {
     if (peers[i] !== ws) return peers[i];
   }
   return null;
+}
+
+function handleVoiceChunk(ws, msg) {
+  const target = otherPeer(ws);
+  const payload = msg.payload;
+  const invalid = function (reason) {
+    sendJson(ws, { type: 'voice-error', messageId: msg.messageId, message: reason });
+  };
+  if (!ws.room) return;
+  if (!target || target.readyState !== WebSocket.OPEN) {
+    invalid('Peer is not connected.');
+    return;
+  }
+  if (typeof msg.messageId !== 'string' || msg.messageId.length > 128 ||
+      !/^[a-zA-Z0-9_-]+$/.test(msg.messageId)) {
+    invalid('Invalid voice chunk message ID.');
+    return;
+  }
+  if (!payload || typeof payload !== 'object' ||
+      !Number.isInteger(payload.seq) || payload.seq < 1 ||
+      !Number.isFinite(payload.durationMs) || payload.durationMs <= 0 || payload.durationMs > 10000 ||
+      typeof payload.mimeType !== 'string' ||
+      !ALLOWED_AUDIO_TYPES.some(function (type) {
+        return payload.mimeType === type || payload.mimeType.indexOf(type + ';') === 0;
+      }) ||
+      typeof payload.base64 !== 'string' || payload.base64.length > Math.ceil(MAX_VOICE_BYTES * 4 / 3) + 8 ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(payload.base64)) {
+    invalid('Invalid or oversized voice chunk.');
+    return;
+  }
+  const data = Buffer.from(payload.base64, 'base64');
+  if (!data.length || data.length > MAX_VOICE_BYTES || data.length !== payload.size) {
+    invalid('Voice chunk size validation failed.');
+    return;
+  }
+  sendJson(target, {
+    type: 'voice-chunk',
+    messageId: msg.messageId,
+    payload: {
+      seq: payload.seq,
+      durationMs: payload.durationMs,
+      mimeType: payload.mimeType,
+      size: data.length,
+      base64: payload.base64
+    }
+  });
+}
+
+function relayVoiceAck(ws, msg) {
+  if (!ws.room || typeof msg.messageId !== 'string' || msg.messageId.length > 128) return;
+  const target = otherPeer(ws);
+  if (target) sendJson(target, { type: 'voice-ack', messageId: msg.messageId });
 }
 
 function leaveRoom(ws) {
@@ -143,6 +196,14 @@ wss.on('connection', function (ws) {
       const target = otherPeer(ws);
       if (target) sendJson(target, msg);
       return;
+    }
+
+    if (msg.type === 'voice-chunk') {
+      handleVoiceChunk(ws, msg);
+      return;
+    }
+    if (msg.type === 'voice-ack') {
+      relayVoiceAck(ws, msg);
     }
   });
 

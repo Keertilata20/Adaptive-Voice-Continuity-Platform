@@ -113,12 +113,11 @@ still required, and a true millisecond gap measurement needs a separate
 acoustic reference/analysis method. Browser support and container playback
 vary, particularly on mobile.
 
-NEXT
-----
+FOLLOW-UP
+---------
 The local recorder milestone is complete for the tested desktop and Android
-configurations. The next implementation step is an upload protocol with
-chunk identity, sequence, timestamp, retry, and recipient playback, initially
-kept separate from automatic mode policy.
+configurations. A separate manual transfer prototype is documented in
+phase2b-transfer-2026-11-15.txt; it still needs cross-device verification.
 
 All cross-device and long-session results above are user-run manual
 verification; they are not automated or independently reproduced by the

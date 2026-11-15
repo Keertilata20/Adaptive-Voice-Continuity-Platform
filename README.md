@@ -21,23 +21,23 @@ The central research contribution is the implementation and comparison of plugga
 | Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
 | P1 threshold policy | Implemented in log-only mode; requires 3 consecutive degraded samples to propose ASYNC and 5 recovered samples to propose LIVE, with separate recovery thresholds; first shaped phone–desktop run recorded |
 | Mode controller and peer announcements | Implemented in verification mode; desktop simulator proposals were observed on the phone; audio tracks remain unchanged |
-| Manual async voice recording | User-verified on desktop Chrome and Android Chrome, including 10-minute runs (202 chunks, zero recorder errors); sampled playback/continuity checked; no transfer or delivery yet |
+| Manual async voice recording and transfer | Local recording verified by user on desktop Chrome and Android Chrome, including 10-minute runs; manual WebSocket relay, recipient playback, and acknowledgement/retry prototype implemented; transfer still needs device verification |
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
 | Automatic live/async audio switching | Not implemented; mode proposals are announced for verification only |
-| Upload, retry, store, and deliver voice messages | Not implemented yet |
+| Persistent store and automatic async delivery | Not implemented; current manual transfer relays one selected chunk at a time and does not save it on the server |
 | Unified conversation thread and delivery state | Not implemented yet |
 | Controlled WebRTC degradation testing | One phone–desktop run produced large loss/RTT spikes; later DevTools profile runs were inconclusive; see dated records |
 | Comparative policy evaluation | Not implemented yet |
 
-The monitor is measurement-only and P1 currently proposes modes without applying them. The manual send-track control is a verification aid, not automatic switching. The recorder is a local prototype only; the current prototype cannot yet transfer async voice to a peer during live-call degradation.
+The monitor is measurement-only and P1 currently proposes modes without applying them. The manual send-track control is a verification aid, not automatic switching. Voice chunks can now be manually relayed to the peer, but policy-triggered recording, automatic delivery, persistent storage, and live/async audio handoff are not implemented.
 
 ## Planned system
 
 1. Measure live connection quality and probe the media path in both modes.
 2. Validate P1's logged proposals with repeatable simulated conditions. (Initial sequence verified; see the dated test record.)
 3. Use the probe channel to detect recovery while live audio is paused, then connect P1 decisions to the mode controller.
-4. Verify local self-contained recording, then upload short audio chunks with retry so the recipient can receive and play them in the same conversation.
+4. Verify local recording and manual peer transfer; then add persistent delivery/retry behavior and connect the verified path to policy mode changes.
 5. Return to live audio when the connection recovers.
 6. Validate the hysteresis policy under repeatable shaping, then add trend policies and compare switching stability, transition latency, and message delivery delay.
 
@@ -62,7 +62,7 @@ Adaptive-Voice-Continuity-Platform/
       policies/
         p1-naive.js     Immediate loss/RTT threshold baseline
     server/
-      server.js        Static HTTP server and WebSocket signaling relay
+      server.js        Static HTTP server, signaling relay, and transient voice-chunk relay
     docs/
       phase1-handoff.txt
       phase2a-design.txt
@@ -115,5 +115,6 @@ Open the printed HTTPS URL on the phone and join the same room. The tunnel carri
 - [Phase 2a verification record — 2026-11-13](voice-continuity/docs/phase2a-verification-2026-11-13.txt) — desktop and phone probe pause/resume observations plus the replayable P1 simulator result.
 - [Controlled degradation test plan](voice-continuity/docs/phase2a-controlled-degradation-plan.txt) — repeatable Chrome DevTools packet-loss and delay profiles for one shaped desktop peer.
 - [Phase 2a shaped test and hysteresis record — 2026-11-14](voice-continuity/docs/phase2a-shaped-test-2026-11-14.txt) — phone–desktop impairment observations and revised P1 persistence/recovery policy.
-- [Phase 2b local recorder milestone — 2026-11-15](voice-continuity/docs/phase2b-local-recorder-2026-11-15.txt) — recorder scope, the useful test evidence carried forward, and the manual browser verification steps.
+- [Phase 2b local recorder milestone — 2026-11-15](voice-continuity/docs/phase2b-local-recorder-2026-11-15.txt) — local recording scope and cross-device / long-session verification results.
+- [Phase 2b transfer prototype — 2026-11-15](voice-continuity/docs/phase2b-transfer-2026-11-15.txt) — transient relay protocol, bounds, acknowledgement/retry behavior, and the pending desktop/phone verification.
 - The 2026-11-15 simulator and mode-announcement observations are appended to the Phase 2a shaped test record.
