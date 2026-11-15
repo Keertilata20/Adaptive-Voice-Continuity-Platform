@@ -38,30 +38,51 @@ IMPLEMENTED
 - No audio is uploaded, transmitted, persisted on the server, or shared.
 - Recording is manual and is not triggered by policy mode changes.
 
-MANUAL VERIFICATION (NOT YET RUN)
----------------------------------
-1. Start the app and join a call from two peers, with microphone permission.
-2. On one peer, press Start chunk recording and speak continuously for at
-   least 8 seconds.
-3. Confirm multiple numbered chunks appear, each has a plausible duration
-   and nonzero size, and each plays independently in the page.
-4. Download two chunks and open them in a browser or media player; confirm
-   both play. Check the file extension matches the browser's recording
-   format (WebM, Ogg, or M4A).
-5. Press Stop recording and confirm the final partial chunk is emitted and
-   the control returns to Start chunk recording.
-6. Repeat on Android Chrome. Record the browser/device and any unsupported
-   format or playback issues.
+MANUAL VERIFICATION: 2026-11-15
+--------------------------------
+The user completed the recording checks on desktop Chrome and Android
+Chrome.
+
+Desktop Chrome (Windows, Chrome 157):
+- Start and stop controls worked; six chunks were generated.
+- Chunks 1-5 were each 3.0 seconds and 48,596 bytes.
+- Chunk 6 was 2.7 seconds and 43,776 bytes.
+- In-page playback worked. Downloaded WebM chunks played outside the app.
+- The Start recording control returned after stopping.
+
+Android Chrome (Android 10, Chrome Mobile 156):
+- Recording and chunk generation worked.
+- In-page playback worked, and downloaded chunks played outside the app.
+- Per-chunk counts, sizes, and durations were not supplied for this device.
+
+Result: the user verified core local recording, chunk generation, playback,
+and download on both target browser/device classes. This does not verify
+chunk-gap duration, long-session reliability, peer-to-peer transfer, or
+policy-triggered recording.
+
+ARTIFACTS AND EVIDENCE BOUNDARIES
+--------------------------------
+The accompanying AVC VERIFY reports identify Windows Chrome 157 and
+Android Chrome 156 sessions and contain long-running WebRTC monitor data.
+They do not capture MediaRecorder events, chunk metadata, or playback
+outcomes; those results above are the user's direct manual observations.
+
+The accompanying decision JSON files are policy logs, not recorder logs.
+Both sessions use real policy inputs. The desktop JSON contains no mode
+transition events; the Android JSON contains eight LIVE/ASYNC proposals
+between 13:18 and 13:25 local time. These proposals are independent of the
+local recorder check and do not show audio being switched or chunks sent.
 
 LIMITATIONS / NEXT
 ------------------
 Stopping and restarting MediaRecorder at chunk boundaries can leave a brief
 gap. Measure it before choosing the production chunking strategy. Browser
 support and container playback vary, particularly on mobile. The next step
-is to verify independent playback on desktop and Android, then design a
+is to measure chunk-boundary gaps and long-session behavior, then design a
 small upload protocol with chunk identity, sequence, timestamp, retry, and
 recipient playback before connecting it to mode policy.
 
-No browser/device verification has been run by the project maintainers for
-this implementation yet. Do not treat the manual verification steps above
-as completed test results.
+This is user-run manual verification; it is not automated or independently
+reproduced by the project maintainers. The next verification work is to
+measure chunk-boundary gaps and run a longer recording session on both
+devices before implementing transfer.
