@@ -25,6 +25,10 @@
   var verifyBtn = document.getElementById('verifyBtn');
   var reportBtn = document.getElementById('reportBtn');
   var reportOut = document.getElementById('reportOut');
+  var recordChunksBtn = document.getElementById('recordChunksBtn');
+  var stopChunksBtn = document.getElementById('stopChunksBtn');
+  var recordingStatus = document.getElementById('recordingStatus');
+  var recordedChunks = document.getElementById('recordedChunks');
 
   var VERIFY_BTN_STOP = 'VERIFY: stop sending (replaceTrack(null))';
   var VERIFY_BTN_RESUME = 'VERIFY: resume sending (replaceTrack(mic))';
@@ -41,6 +45,62 @@
   var probeSession = null;
   var verifyDetached = false;
   var verifyTouched = false;
+  var chunkUrls = [];
+
+  function handleRecordedChunk(chunk) {
+    var url = URL.createObjectURL(chunk.blob);
+    chunkUrls.push(url);
+    var item = document.createElement('section');
+    var title = document.createElement('p');
+    var audio = document.createElement('audio');
+    var download = document.createElement('a');
+    var ext = /ogg/i.test(chunk.mimeType) ? 'ogg' : (/mp4/i.test(chunk.mimeType) ? 'm4a' : 'webm');
+    title.textContent = 'Chunk ' + chunk.seq + ' — ' + (chunk.durationMs / 1000).toFixed(1) + ' s, ' + chunk.size + ' bytes';
+    audio.controls = true;
+    audio.preload = 'metadata';
+    audio.src = url;
+    download.href = url;
+    download.download = 'avc-voice-chunk-' + String(chunk.seq).padStart(3, '0') + '.' + ext;
+    download.textContent = 'Download chunk ' + chunk.seq;
+    item.appendChild(title);
+    item.appendChild(audio);
+    item.appendChild(document.createElement('br'));
+    item.appendChild(download);
+    recordedChunks.appendChild(item);
+    recordingStatus.textContent = 'Recorded ' + chunk.seq + ' chunk(s). Download them to keep a copy.';
+  }
+
+  function handleRecordingEvent(event) {
+    if (event.type === 'started') {
+      recordingStatus.textContent = 'Recording microphone into separate chunks (' +
+        (event.details.chunkMs / 1000) + ' s each).';
+      recordChunksBtn.disabled = true;
+      stopChunksBtn.disabled = false;
+      log('Async chunk recording started (' + event.details.mimeType + ')');
+    } else if (event.type === 'stopped') {
+      recordingStatus.textContent = 'Recording stopped. Download any chunks you want to keep.';
+      recordChunksBtn.disabled = !localStream || !pc || pc.connectionState !== 'connected';
+      stopChunksBtn.disabled = true;
+      log('Async chunk recording stopped (' + event.details.chunks + ' chunks total)');
+    } else if (event.type === 'error') {
+      recordingStatus.textContent = 'Recording error: ' + event.details.message;
+      recordChunksBtn.disabled = !localStream || !pc || pc.connectionState !== 'connected';
+      stopChunksBtn.disabled = true;
+      log('Async chunk recorder error: ' + event.details.message);
+    }
+  }
+
+  function clearRecordedChunks() {
+    chunkUrls.forEach(function (url) { URL.revokeObjectURL(url); });
+    chunkUrls = [];
+    recordedChunks.textContent = '';
+  }
+
+  var asyncRecorder = AVC.asyncRecorder ? AVC.asyncRecorder.create({
+    chunkMs: 3000,
+    onChunk: handleRecordedChunk,
+    onEvent: handleRecordingEvent
+  }) : null;
 
   function renderModes(state) {
     if (!state) return;
@@ -397,6 +457,7 @@
         startMonitor(conn);
         if (AVC.modes) AVC.modes.announceCurrent();
         verifyBtn.disabled = false;
+        recordChunksBtn.disabled = !asyncRecorder || asyncRecorder.isRecording();
       } else if (conn.connectionState === 'connecting') {
         setStatus('Connecting...');
       } else if (conn.connectionState === 'disconnected') {
@@ -558,6 +619,8 @@
 
   function cleanup() {
     closePeer();
+    if (asyncRecorder && asyncRecorder.isRecording()) asyncRecorder.stop();
+    recordChunksBtn.disabled = true;
     if (AVC.modes) AVC.modes.reset();
     if (localStream) {
       localStream.getTracks().forEach(function (t) { t.stop(); });
@@ -582,6 +645,16 @@
   joinBtn.addEventListener('click', join);
   hangupBtn.addEventListener('click', hangup);
   verifyBtn.addEventListener('click', toggleVerifySend);
+  recordChunksBtn.addEventListener('click', function () {
+    if (!asyncRecorder || !localStream) return;
+    clearRecordedChunks();
+    if (!asyncRecorder.start(localStream)) {
+      if (!window.MediaRecorder) recordingStatus.textContent = 'This browser does not support MediaRecorder.';
+    }
+  });
+  stopChunksBtn.addEventListener('click', function () {
+    if (asyncRecorder) asyncRecorder.stop();
+  });
   reportBtn.addEventListener('click', buildReport);
   downloadLogBtn.addEventListener('click', function () {
     if (AVC.decisionLog && AVC.decisionLog.download()) log('Decision log downloaded');

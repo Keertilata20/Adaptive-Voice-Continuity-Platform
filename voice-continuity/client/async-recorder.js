@@ -1,0 +1,123 @@
+(function () {
+  'use strict';
+
+  var AVC = window.AVC = window.AVC || {};
+
+  function chooseMimeType() {
+    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+    var candidates = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'];
+    for (var i = 0; i < candidates.length; i++) {
+      if (MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
+    }
+    return '';
+  }
+
+  function create(options) {
+    options = options || {};
+    var chunkMs = options.chunkMs || 3000;
+    var onChunk = options.onChunk || function () {};
+    var onEvent = options.onEvent || function () {};
+    var stream = null;
+    var recorder = null;
+    var timer = null;
+    var active = false;
+    var stopping = false;
+    var seq = 0;
+
+    function emit(type, details) {
+      onEvent({ type: type, details: details || {} });
+    }
+
+    function startChunk() {
+      if (!active || stopping) return;
+      var mimeType = chooseMimeType();
+      try {
+        recorder = new MediaRecorder(stream, mimeType ? { mimeType: mimeType } : undefined);
+      } catch (err) {
+        active = false;
+        emit('error', { message: err.message || String(err) });
+        return;
+      }
+      var thisRecorder = recorder;
+      var startedAt = Date.now();
+      var parts = [];
+      var failed = false;
+      thisRecorder.ondataavailable = function (event) {
+        if (event.data && event.data.size) parts.push(event.data);
+      };
+      thisRecorder.onerror = function (event) {
+        active = false;
+        stopping = true;
+        failed = true;
+        clearTimeout(timer);
+        emit('error', { message: event.error ? event.error.message : 'MediaRecorder error' });
+      };
+      thisRecorder.onstop = function () {
+        var endedAt = Date.now();
+        if (parts.length) {
+          var blob = new Blob(parts, { type: thisRecorder.mimeType || mimeType || 'application/octet-stream' });
+          if (blob.size) {
+            seq += 1;
+            onChunk({ seq: seq, blob: blob, mimeType: blob.type, size: blob.size,
+              tStart: startedAt, tEnd: endedAt, durationMs: endedAt - startedAt });
+          }
+        }
+        if (active && !stopping) {
+          startChunk();
+        } else {
+          recorder = null;
+          stopping = false;
+          if (!failed) emit('stopped', { chunks: seq });
+        }
+      };
+      try {
+        thisRecorder.start();
+        emit('chunk-start', { seq: seq + 1, tStart: startedAt });
+        timer = setTimeout(function () {
+          if (thisRecorder.state === 'recording') thisRecorder.stop();
+        }, chunkMs);
+      } catch (err) {
+        active = false;
+        recorder = null;
+        emit('error', { message: err.message || String(err) });
+      }
+    }
+
+    return {
+      start: function (audioStream) {
+        if (active) return false;
+        if (!window.MediaRecorder) {
+          emit('error', { message: 'MediaRecorder is not supported in this browser.' });
+          return false;
+        }
+        var tracks = audioStream && audioStream.getAudioTracks ? audioStream.getAudioTracks() : [];
+        if (!tracks.length || tracks[0].readyState !== 'live') {
+          emit('error', { message: 'A live microphone audio track is required.' });
+          return false;
+        }
+        stream = new MediaStream(tracks);
+        active = true;
+        stopping = false;
+        emit('started', { chunkMs: chunkMs, mimeType: chooseMimeType() || 'browser default' });
+        startChunk();
+        return active;
+      },
+      stop: function () {
+        if (!active || stopping) return false;
+        active = false;
+        stopping = true;
+        clearTimeout(timer);
+        if (recorder && recorder.state === 'recording') recorder.stop();
+        else {
+          recorder = null;
+          stopping = false;
+          emit('stopped', { chunks: seq });
+        }
+        return true;
+      },
+      isRecording: function () { return active; }
+    };
+  }
+
+  AVC.asyncRecorder = { create: create };
+})();

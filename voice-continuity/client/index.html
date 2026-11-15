@@ -40,6 +40,15 @@
   </div>
 
   <div class="dev">
+    <strong>Async voice chunks (local prototype)</strong><br>
+    <small>Manual recording creates separate playable audio files on this device. Chunks are not uploaded or shared.</small><br>
+    <button id="recordChunksBtn" disabled>Start chunk recording</button>
+    <button id="stopChunksBtn" disabled>Stop recording</button>
+    <p id="recordingStatus" aria-live="polite">Join a call to enable recording.</p>
+    <div id="recordedChunks"></div>
+  </div>
+
+  <div class="dev">
     <strong>Policy input source</strong><br>
     <label for="statsSource">Source:</label>
     <select id="statsSource">
@@ -85,6 +94,7 @@
   <script src="policies/p1-naive.js"></script>
   <script src="engine.js"></script>
   <script src="modes.js"></script>
+  <script src="async-recorder.js"></script>
   <script src="simulator.js"></script>
   <script src="decision-log.js"></script>
   <script src="app.js"></script>

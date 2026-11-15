@@ -1,0 +1,67 @@
+PHASE 2b: LOCAL ASYNC VOICE RECORDER MILESTONE
+Date: 2026-11-15
+
+WHY THIS STEP
+-------------
+Phase 2a now produces and announces per-peer LIVE/ASYNC proposals, but it
+does not switch audio. The next missing building block is a short voice item
+that can be played independently and later transferred when live audio is
+unreliable. This milestone records locally only; it does not yet connect
+policy decisions to recording or send anything to the other peer.
+
+TEST EVIDENCE CARRIED FORWARD
+----------------------------
+The useful impairment observations remain in
+phase2a-shaped-test-2026-11-14.txt. One shaped phone–desktop run showed high
+RTCP loss and RTT and probe delays/loss on the phone. Subsequent DevTools
+profile runs did not show corresponding real measurement changes, so they
+do not establish that the selected 10% loss or 200 ms profiles shaped the
+WebRTC path. Keep simulator results separate from real-network evidence.
+
+The 2026-11-15 simulator run showed the desktop's simulated LIVE -> ASYNC ->
+LIVE proposals while the phone displayed the peer-announced mode. The
+phone's own source remained real and its local mode stayed LIVE. This is
+consistent with independent per-direction modes and validates announcement
+visibility by the user's observation; it does not validate audio switching.
+
+IMPLEMENTED
+-----------
+- A manual control starts microphone recording while a WebRTC connection
+  is connected.
+- MediaRecorder is stopped and restarted about every three seconds so each
+  emitted blob is intended to be an independently playable/downloadable
+  audio chunk.
+- Chunks appear in the page with playback controls and per-chunk downloads.
+- The chunk duration is currently fixed at 3 seconds.
+- Chunks remain in page memory as object URLs until the page is closed or
+  refreshed. Users should download any chunks they want to retain.
+- No audio is uploaded, transmitted, persisted on the server, or shared.
+- Recording is manual and is not triggered by policy mode changes.
+
+MANUAL VERIFICATION (NOT YET RUN)
+---------------------------------
+1. Start the app and join a call from two peers, with microphone permission.
+2. On one peer, press Start chunk recording and speak continuously for at
+   least 8 seconds.
+3. Confirm multiple numbered chunks appear, each has a plausible duration
+   and nonzero size, and each plays independently in the page.
+4. Download two chunks and open them in a browser or media player; confirm
+   both play. Check the file extension matches the browser's recording
+   format (WebM, Ogg, or M4A).
+5. Press Stop recording and confirm the final partial chunk is emitted and
+   the control returns to Start chunk recording.
+6. Repeat on Android Chrome. Record the browser/device and any unsupported
+   format or playback issues.
+
+LIMITATIONS / NEXT
+------------------
+Stopping and restarting MediaRecorder at chunk boundaries can leave a brief
+gap. Measure it before choosing the production chunking strategy. Browser
+support and container playback vary, particularly on mobile. The next step
+is to verify independent playback on desktop and Android, then design a
+small upload protocol with chunk identity, sequence, timestamp, retry, and
+recipient playback before connecting it to mode policy.
+
+No browser/device verification has been run by the project maintainers for
+this implementation yet. Do not treat the manual verification steps above
+as completed test results.
