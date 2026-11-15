@@ -20,13 +20,13 @@ The central research contribution is the implementation and comparison of plugga
 | Manual send-track check | Implemented as a development control using `replaceTrack(null)` and restoring the microphone track |
 | Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
 | P1 threshold policy | Implemented in log-only mode; requires 3 consecutive degraded samples to propose ASYNC and 5 recovered samples to propose LIVE, with separate recovery thresholds; first shaped phone–desktop run recorded |
-| Mode controller and peer announcements | Implemented in verification mode; shows local proposal and peer-announced direction over WebSocket; audio tracks remain unchanged |
+| Mode controller and peer announcements | Implemented in verification mode; desktop simulator proposals were observed on the phone; audio tracks remain unchanged |
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
 | Automatic live/async audio switching | Not implemented; mode proposals are announced for verification only |
 | Record, chunk, retry, store, and deliver voice messages | Not implemented yet |
 | Unified conversation thread and delivery state | Not implemented yet |
-| Controlled WebRTC degradation testing | First shaped phone–desktop run produced large loss/RTT spikes and repeated log-only mode proposals; see dated record |
+| Controlled WebRTC degradation testing | One phone–desktop run produced large loss/RTT spikes; later DevTools profile runs were inconclusive; see dated records |
 | Comparative policy evaluation | Not implemented yet |
 
 The monitor is measurement-only and P1 currently proposes modes without applying them. The manual send-track control is a verification aid, not automatic switching. The asynchronous path does not yet exist, so the current prototype cannot preserve a conversation through live-call degradation.
@@ -113,3 +113,4 @@ Open the printed HTTPS URL on the phone and join the same room. The tunnel carri
 - [Phase 2a verification record — 2026-11-13](voice-continuity/docs/phase2a-verification-2026-11-13.txt) — desktop and phone probe pause/resume observations plus the replayable P1 simulator result.
 - [Controlled degradation test plan](voice-continuity/docs/phase2a-controlled-degradation-plan.txt) — repeatable Chrome DevTools packet-loss and delay profiles for one shaped desktop peer.
 - [Phase 2a shaped test and hysteresis record — 2026-11-14](voice-continuity/docs/phase2a-shaped-test-2026-11-14.txt) — phone–desktop impairment observations and revised P1 persistence/recovery policy.
+- The 2026-11-15 simulator and mode-announcement observations are appended to the Phase 2a shaped test record.

@@ -66,3 +66,33 @@ timestamps and the updated policy. Compare whether the mode proposals stay
 stable while the impairment is active and recover only after sustained
 good measurements. Keep automatic audio switching disabled until these
 results are reviewed.
+
+5. MODE-ANNOUNCEMENT CHECK: 2026-11-15
+--------------------------------------
+The Windows Chrome 157 peer ran one degrade-recover-v1 simulator replay;
+the Android 10 / Chrome Mobile 156 peer kept real WebRTC measurements.
+The Windows decision log shows simulated LIVE -> ASYNC -> LIVE transitions
+and a script-complete event. The Android decision log has no local policy
+transitions, as expected while its source stayed real. Its report remained
+near baseline (0 RTCP loss and single-digit millisecond RTCP RTT).
+
+The user observed the phone UI showing the desktop peer's changing mode
+while the phone's own proposed mode remained LIVE. This is expected: each
+peer reports its own local direction and the peer-announced direction.
+This validates the mode-announcement flow by user observation. The phone
+verification report's retained page log does not include the received mode
+events, so the UI observation is the evidence for receipt in this run.
+
+The user also selected 10% packet-loss and 200 ms latency profiles during
+this session, but the reports and decision logs do not attribute timestamps
+to those profiles. The real RTCP measurements stayed near baseline, so this
+session does not establish that either DevTools impairment affected the
+WebRTC path. Keep the successful simulator/mode-sync evidence separate from
+the unresolved real-shaping evidence.
+
+6. NEXT BUILD PHASE
+-------------------
+Begin the asynchronous voice path with short, self-contained audio chunks.
+First verify MediaRecorder support and chunk playback locally, then add
+server upload, retry, retrieval, and peer delivery. Keep this separate from
+automatic mode switching until the transfer path is demonstrated end to end.
