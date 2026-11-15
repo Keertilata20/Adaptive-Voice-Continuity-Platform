@@ -59,16 +59,43 @@ Android Chrome (Android 10, Chrome Mobile 156):
 - Per-chunk counts, sizes, and durations were not supplied for this device.
 
 Result: the user verified core local recording, chunk generation, playback,
-and download on both target browser/device classes. This does not verify
-chunk-gap duration, long-session reliability, peer-to-peer transfer, or
+and download on both target browser/device classes. This initial check did
+not yet cover long-session reliability, peer-to-peer transfer, or
 policy-triggered recording.
+
+LONG-SESSION VERIFICATION: 2026-11-15
+------------------------------------
+The user then completed a 10-minute recording run on each device. Both runs
+generated 202 chunks with zero recorder errors.
+
+Desktop Chrome (Windows):
+- Elapsed: 606.2 s; captured duration: 605.7 s.
+- Total data: 9,780,649 bytes.
+- Average/max stop-request-to-next-start overhead: 2.6 / 8.0 ms.
+- No missing chunk sequence numbers were observed.
+- Sampled playback and consecutive chunk continuity checks passed.
+
+Android Chrome:
+- Elapsed: 610.0 s; captured duration: 607.9 s.
+- Total data: 9,262,840 bytes.
+- Average/max stop-request-to-next-start overhead: 10.6 / 33.0 ms.
+- Sampled playback and consecutive chunk continuity checks passed. A
+  spoken number sequence split across a boundary continued in the next
+  chunk.
+
+The user sampled chunks and boundaries rather than checking every boundary.
+These results complete the manual local long-session verification for the
+tested configurations, but do not establish zero audio loss across every
+boundary or generalize to other devices/browsers.
 
 ARTIFACTS AND EVIDENCE BOUNDARIES
 --------------------------------
 The accompanying AVC VERIFY reports identify Windows Chrome 157 and
 Android Chrome 156 sessions and contain long-running WebRTC monitor data.
-They do not capture MediaRecorder events, chunk metadata, or playback
-outcomes; those results above are the user's direct manual observations.
+One supplied page log includes the recorder stopping after 202 chunks and
+the final boundary overhead readings. The verification reports are not a
+complete recorder metrics export; totals and playback/continuity results
+above are the user's manually reported observations.
 
 The accompanying decision JSON files are policy logs, not recorder logs.
 Both sessions use real policy inputs. The desktop JSON contains no mode
@@ -86,25 +113,13 @@ still required, and a true millisecond gap measurement needs a separate
 acoustic reference/analysis method. Browser support and container playback
 vary, particularly on mobile.
 
-NEXT MANUAL RUN: LONG-SESSION CHECK
-----------------------------------
-Run separately on desktop Chrome and Android Chrome, keeping the page in the
-foreground:
-1. Join a two-peer call and start chunk recording.
-2. Speak continuously for 10 minutes, counting steadily so missing or
-   clipped speech around chunk boundaries is easier to notice.
-3. Stop recording. Save the displayed elapsed time, chunk count, captured
-   duration, total bytes, error count, and average/maximum restart overhead.
-4. Confirm the run produced roughly 200 chunks, with no recorder errors or
-   unexplained missing chunks. Play chunks from the beginning, middle, and
-   end, paying particular attention to transitions between files.
-5. Record whether speech sounds cut at boundaries. If it does, capture the
-   affected chunk numbers and browser/device. Do not interpret restart
-   overhead as the amount of audio missing.
+NEXT
+----
+The local recorder milestone is complete for the tested desktop and Android
+configurations. The next implementation step is an upload protocol with
+chunk identity, sequence, timestamp, retry, and recipient playback, initially
+kept separate from automatic mode policy.
 
-After this run, design the upload protocol with chunk identity, sequence,
-timestamp, retry, and recipient playback before connecting it to mode policy.
-
-The initial cross-device verification is user-run manual verification; it
-is not automated or independently reproduced by the project maintainers.
-The 10-minute long-session check above remains pending on both devices.
+All cross-device and long-session results above are user-run manual
+verification; they are not automated or independently reproduced by the
+project maintainers.
