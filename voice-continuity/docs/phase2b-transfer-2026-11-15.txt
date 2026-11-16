@@ -57,6 +57,23 @@ RELIABILITY REFINEMENT
 - No server audio persistence, offline queue, or policy-triggered sending was
   added.
 
+TRANSFER DIAGNOSTICS
+--------------------
+- Each page keeps a separate in-memory diagnostics log with UTC timestamps,
+  browser user agent, chunk IDs, sizes/durations, send attempt numbers,
+  forwarding results, ACKs, timeout/errors, duplicate detections, and peer
+  leave/rejoin events.
+- The JSON allowlists metadata fields and never includes audio bytes, base64
+  payloads, room names, or recorded speech.
+- Use the Test phase selector and Record phase marker on both endpoints at
+  baseline, impairment start/end, and recipient disconnect/rejoin. Markers are
+  manual annotations only; they do not prove that a network profile took
+  effect.
+- Download a diagnostics JSON from each endpoint after each run and correlate
+  events by chunk ID and UTC timestamps. Logs remain in browser memory until
+  downloaded or the page is closed/refreshed; the server does not receive or
+  store them.
+
 BOUNDS AND LIMITATIONS
 ----------------------
 - Transfer is user initiated and one chunk at a time; recording does not
@@ -159,3 +176,9 @@ loss, constrained bandwidth, prolonged network outages, page refreshes, or
 server restarts. These conditions remain untested and should be evaluated as
 a separate milestone. Transfers remain manual and are not connected to
 automatic policy actions.
+
+For the next evaluation, download both endpoints' diagnostics after each run.
+Test a baseline, 10% packet loss, 200 ms added latency, recovery, and a genuine
+recipient disconnect as separate phases. Add manual phase markers on both
+endpoints. Confirm the chosen shaper affects the WebSocket transfer path; do
+not infer that from the selected profile alone.

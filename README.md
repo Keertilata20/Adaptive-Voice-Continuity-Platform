@@ -21,7 +21,7 @@ The central research contribution is the implementation and comparison of plugga
 | Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
 | P1 threshold policy | Implemented in log-only mode; requires 3 consecutive degraded samples to propose ASYNC and 5 recovered samples to propose LIVE, with separate recovery thresholds; first shaped phone–desktop run recorded |
 | Mode controller and peer announcements | Implemented in verification mode; desktop simulator proposals were observed on the phone; audio tracks remain unchanged |
-| Manual async voice recording and transfer | User passed the planned manual scenarios: desktop–desktop and bidirectional desktop–Android, stable IDs/deduplication, delayed ACK/retries, and receiver disconnection; transfer-specific network-impairment testing remains pending |
+| Manual async voice recording and transfer | User passed desktop–desktop and bidirectional desktop–Android scenarios, stable IDs/deduplication, delayed ACK/retries, and receiver disconnection; metadata-only transfer diagnostics export added for the pending impairment evaluation |
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
 | Automatic live/async audio switching | Not implemented; mode proposals are announced for verification only |
@@ -57,6 +57,7 @@ Adaptive-Voice-Continuity-Platform/
       engine.js        Policy selection, history, and decision validation
       modes.js         Log-only mode state and peer announcements
       async-recorder.js Manual MediaRecorder chunking for local playback/download
+      transfer-log.js  Metadata-only transfer diagnostics export and phase markers
       simulator.js     Real/simulated policy input and replayable profiles
       decision-log.js  Downloadable session and policy-transition JSON
       policies/

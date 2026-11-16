@@ -31,6 +31,9 @@
   var recordingMetrics = document.getElementById('recordingMetrics');
   var recordedChunks = document.getElementById('recordedChunks');
   var receivedChunks = document.getElementById('receivedChunks');
+  var downloadTransferLogBtn = document.getElementById('downloadTransferLogBtn');
+  var transferPhase = document.getElementById('transferPhase');
+  var markTransferPhaseBtn = document.getElementById('markTransferPhaseBtn');
 
   var VERIFY_BTN_STOP = 'VERIFY: stop sending (replaceTrack(null))';
   var VERIFY_BTN_RESUME = 'VERIFY: resume sending (replaceTrack(mic))';
@@ -52,6 +55,10 @@
   var voiceTransfersByChunkId = Object.create(null);
   var receivedVoiceTransfers = Object.create(null);
 
+  function recordTransferEvent(type, details) {
+    if (AVC.transferLog) AVC.transferLog.record(type, details);
+  }
+
   function renderRecordingMetrics() {
     if (!recorderMetrics) {
       recordingMetrics.textContent = 'No recording metrics yet.';
@@ -70,6 +77,13 @@
   }
 
   function handleRecordedChunk(chunk) {
+    recordTransferEvent('chunk-created', {
+      chunkId: chunk.chunkId,
+      seq: chunk.seq,
+      size: chunk.size,
+      durationMs: chunk.durationMs,
+      mimeType: chunk.mimeType
+    });
     if (recorderMetrics) {
       recorderMetrics.chunks += 1;
       recorderMetrics.audioMs += chunk.durationMs;
@@ -191,6 +205,12 @@
     }
     transfer.button.disabled = false;
     transfer.button.textContent = 'Send again';
+    recordTransferEvent('sender-status', {
+      chunkId: transfer.chunkId,
+      seq: transfer.chunk.seq,
+      reason: message,
+      state: transfer.state
+    });
     log('Voice chunk ' + transfer.chunk.seq + ' (' + transfer.chunkId + ') status: ' + transfer.state +
       ' — ' + message);
   }
@@ -207,6 +227,12 @@
         ' Timed out — no acknowledgement; delivery unconfirmed. You can resend.';
       transfer.button.disabled = false;
       transfer.button.textContent = 'Send again';
+      recordTransferEvent('sender-timeout', {
+        chunkId: transfer.chunkId,
+        seq: transfer.chunk.seq,
+        attempt: transfer.totalAttempts,
+        state: transfer.everAcknowledged ? 'previously-delivered-resend-unconfirmed' : 'unconfirmed'
+      });
       log('Voice chunk ' + transfer.chunk.seq + ' (' + transfer.chunkId + ') timed out; delivery is unconfirmed');
       return;
     }
@@ -217,17 +243,38 @@
     if (!send({ type: 'voice-chunk', chunkId: transfer.chunkId, messageId: transfer.chunkId,
       attempt: attempt, payload: transfer.payload })) {
       transfer.attemptStates[attempt] = 'not-sent';
+      recordTransferEvent('sender-local-error', {
+        chunkId: transfer.chunkId,
+        seq: transfer.chunk.seq,
+        attempt: attempt,
+        reason: 'signaling connection is unavailable'
+      });
       failVoiceTransfer(transfer, 'signaling connection is unavailable');
       return;
     }
     transfer.status.textContent = ' Sending (attempt ' + transfer.attemptsThisCycle + '/3)';
     log('Sending voice chunk ' + transfer.chunk.seq + ' (' + transfer.chunkId + ') attempt ' +
       transfer.attemptsThisCycle + '/3');
+    recordTransferEvent('sender-attempt', {
+      chunkId: transfer.chunkId,
+      seq: transfer.chunk.seq,
+      attempt: attempt,
+      size: transfer.chunk.size,
+      durationMs: transfer.chunk.durationMs,
+      mimeType: transfer.chunk.mimeType
+    });
     transfer.timer = setTimeout(function () { attemptVoiceTransfer(transfer); }, 1800);
   }
 
   function sendVoiceChunk(transfer) {
     if (transfer.state === 'preparing' || transfer.state === 'sending') return;
+    if (transfer.totalAttempts > 0) {
+      recordTransferEvent('sender-manual-resend', {
+        chunkId: transfer.chunkId,
+        seq: transfer.chunk.seq,
+        state: transfer.state
+      });
+    }
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       transfer.status.textContent = transfer.everAcknowledged ?
         ' Previously delivered; this resend was not sent (signaling unavailable).' :
@@ -279,7 +326,15 @@
       return;
     }
     if (receivedVoiceTransfers[chunkId]) {
-      send({ type: 'voice-ack', chunkId: chunkId, messageId: chunkId, attempt: message.attempt });
+      recordTransferEvent('receiver-duplicate', {
+        chunkId: chunkId,
+        seq: message.payload && message.payload.seq,
+        attempt: message.attempt
+      });
+      var duplicateAckSent = send({ type: 'voice-ack', chunkId: chunkId,
+        messageId: chunkId, attempt: message.attempt });
+      recordTransferEvent('receiver-ack-sent', { chunkId: chunkId, attempt: message.attempt,
+        state: duplicateAckSent ? 'duplicate' : 'duplicate-ack-not-sent' });
       return;
     }
     try {
@@ -310,9 +365,25 @@
       if (!Object.keys(receivedVoiceTransfers).length) receivedChunks.textContent = '';
       receivedChunks.appendChild(item);
       receivedVoiceTransfers[chunkId] = true;
-      send({ type: 'voice-ack', chunkId: chunkId, messageId: chunkId, attempt: message.attempt });
+      recordTransferEvent('receiver-decoded', {
+        chunkId: chunkId,
+        seq: payload.seq,
+        size: payload.size,
+        durationMs: payload.durationMs,
+        mimeType: payload.mimeType,
+        attempt: message.attempt
+      });
+      var ackSent = send({ type: 'voice-ack', chunkId: chunkId,
+        messageId: chunkId, attempt: message.attempt });
+      recordTransferEvent('receiver-ack-sent', { chunkId: chunkId, attempt: message.attempt,
+        state: ackSent ? 'new' : 'ack-not-sent' });
       log('Received voice chunk ' + payload.seq + ' (' + chunkId + ') and acknowledged receipt');
     } catch (err) {
+      recordTransferEvent('receiver-decode-error', {
+        chunkId: chunkId,
+        seq: message.payload && message.payload.seq,
+        reason: err.message
+      });
       log('Could not receive voice chunk: ' + err.message);
     }
   }
@@ -330,6 +401,12 @@
     transfer.status.textContent = ' Delivered — acknowledged by peer. You can resend; duplicate display is suppressed.';
     transfer.button.disabled = false;
     transfer.button.textContent = 'Send again';
+    recordTransferEvent('sender-ack', {
+      chunkId: transfer.chunkId,
+      seq: transfer.chunk.seq,
+      attempt: message.attempt,
+      state: 'delivered'
+    });
     log('Peer acknowledged voice chunk ' + transfer.chunk.seq + ' (' + transfer.chunkId + ')');
   }
 
@@ -341,6 +418,11 @@
       transfer.attemptStates[message.attempt] = 'forwarded';
     }
     transfer.everForwarded = true;
+    recordTransferEvent('sender-forwarded', {
+      chunkId: transfer.chunkId,
+      seq: transfer.chunk.seq,
+      attempt: message.attempt
+    });
     if (transfer.state === 'sending') {
       transfer.status.textContent = ' Forwarded to peer; awaiting recipient acknowledgement.';
     } else if (transfer.state === 'timed-out') {
@@ -362,6 +444,13 @@
     if (attempt !== null) {
       transfer.attemptStates[attempt] = message.notForwarded ? 'not-forwarded' : 'unknown';
     }
+    recordTransferEvent('sender-server-error', {
+      chunkId: chunkId,
+      seq: transfer.chunk.seq,
+      attempt: attempt,
+      reason: message.message,
+      state: message.notForwarded ? 'not-forwarded' : 'forwarding-unknown'
+    });
     clearTimeout(transfer.timer);
     transfer.timer = null;
     failVoiceTransfer(transfer, message.message || 'server could not forward this attempt');
@@ -808,6 +897,7 @@
         setStatus(msg.peers === 0 ? 'Waiting for the other peer...' : 'Peer present, waiting for offer...');
         break;
       case 'peer-joined':
+        recordTransferEvent('peer-rejoined', {});
         log('Peer joined - creating offer');
         setStatus('Connecting...');
         await startOffer();
@@ -841,6 +931,7 @@
         handleVoiceError(msg);
         break;
       case 'peer-left':
+        recordTransferEvent('peer-left', {});
         log('Peer left');
         closePeer();
         if (AVC.modes) AVC.modes.reset();
@@ -940,6 +1031,14 @@
   });
   stopChunksBtn.addEventListener('click', function () {
     if (asyncRecorder) asyncRecorder.stop();
+  });
+  downloadTransferLogBtn.addEventListener('click', function () {
+    if (AVC.transferLog && AVC.transferLog.download()) log('Transfer diagnostics downloaded (metadata only)');
+  });
+  markTransferPhaseBtn.addEventListener('click', function () {
+    var phase = transferPhase.value;
+    recordTransferEvent('manual-phase-marker', { phase: phase });
+    log('Transfer test marker: ' + phase);
   });
   reportBtn.addEventListener('click', buildReport);
   downloadLogBtn.addEventListener('click', function () {

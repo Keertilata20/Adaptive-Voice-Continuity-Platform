@@ -44,6 +44,17 @@
     <small>Manual recording creates local playable chunks. Press Send on an individual chunk to relay it to the peer; the server forwards it temporarily and does not store it.</small><br>
     <button id="recordChunksBtn" disabled>Start chunk recording</button>
     <button id="stopChunksBtn" disabled>Stop recording</button>
+    <button id="downloadTransferLogBtn">Download transfer diagnostics</button>
+    <label for="transferPhase">Test phase:</label>
+    <select id="transferPhase">
+      <option value="baseline">Baseline</option>
+      <option value="impairment-start">Impairment started</option>
+      <option value="impairment-end">Impairment ended / recovery</option>
+      <option value="recipient-disconnected">Recipient disconnected</option>
+      <option value="recipient-reconnected">Recipient reconnected</option>
+    </select>
+    <button id="markTransferPhaseBtn">Record phase marker</button>
+    <small>Markers are manual labels, not proof that network shaping took effect. The JSON contains transfer metadata only, never audio.</small>
     <p id="recordingStatus" aria-live="polite">Join a call to enable recording.</p>
     <pre id="recordingMetrics">No recording metrics yet.</pre>
     <div id="recordedChunks"></div>
@@ -100,6 +111,7 @@
   <script src="async-recorder.js"></script>
   <script src="simulator.js"></script>
   <script src="decision-log.js"></script>
+  <script src="transfer-log.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
