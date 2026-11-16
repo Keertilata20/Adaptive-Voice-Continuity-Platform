@@ -1,0 +1,211 @@
+// Applies a desired per-direction send mode to an existing RTCRtpSender.
+(function () {
+  'use strict';
+
+  var AVC = (window.AVC = window.AVC || {});
+
+  function create(options) {
+    options = options || {};
+    var onState = options.onState || function () {};
+    var onApplied = options.onApplied || function () {};
+    var onEvent = options.onEvent || function () {};
+    var context = null;
+    var generation = 0;
+    var policyMode = 'LIVE';
+    var policySource = 'real';
+    var overrideMode = null;
+    var desiredMode = 'LIVE';
+    var appliedMode = 'UNAVAILABLE';
+    var pendingCount = 0;
+    var error = null;
+    var failedMode = null;
+    var queue = Promise.resolve();
+    var lastQueuedMode = null;
+
+    function snapshot() {
+      return {
+        policyMode: policyMode,
+        policySource: policySource,
+        overrideMode: overrideMode,
+        desiredMode: desiredMode,
+        appliedMode: appliedMode,
+        pending: pendingCount > 0,
+        error: error,
+        failedMode: failedMode,
+        connected: !!context
+      };
+    }
+
+    function render() { onState(snapshot()); }
+
+    function setDesired() {
+      desiredMode = overrideMode || policyMode;
+      if (desiredMode !== failedMode) {
+        error = null;
+        failedMode = null;
+      }
+    }
+
+    function isCurrent(expectedContext, expectedGeneration) {
+      if (context !== expectedContext || generation !== expectedGeneration) return false;
+      if (typeof expectedContext.isCurrent === 'function' && !expectedContext.isCurrent()) return false;
+      return true;
+    }
+
+    function reconcile(forceRetry) {
+      if (!context) {
+        render();
+        return Promise.resolve(false);
+      }
+      if (pendingCount && lastQueuedMode === desiredMode) return queue;
+      if (!pendingCount && appliedMode === desiredMode) {
+        error = null;
+        failedMode = null;
+        render();
+        return Promise.resolve(true);
+      }
+      if (!forceRetry && error && failedMode === desiredMode) {
+        render();
+        return Promise.resolve(false);
+      }
+
+      var expectedContext = context;
+      var expectedGeneration = generation;
+      var queuedMode = desiredMode;
+      var queuedSource = overrideMode ? 'verify' : policySource;
+      var attemptedMode = queuedMode;
+      var attemptedSource = queuedSource;
+      lastQueuedMode = queuedMode;
+      pendingCount += 1;
+      error = null;
+      failedMode = null;
+      onEvent('transition-pending', { desiredMode: desiredMode, source: queuedSource });
+      render();
+
+      var job = queue.then(function () {
+        if (!isCurrent(expectedContext, expectedGeneration)) return false;
+        var targetMode = desiredMode;
+        var targetSource = overrideMode ? 'verify' : policySource;
+        attemptedMode = targetMode;
+        attemptedSource = targetSource;
+        if (targetMode === appliedMode) return true;
+        var track = expectedContext.micTrack;
+        if (!expectedContext.sender || typeof expectedContext.sender.replaceTrack !== 'function') {
+          throw new Error('Audio sender is unavailable');
+        }
+        if (!track || track.readyState !== 'live') {
+          throw new Error('Live microphone track is unavailable');
+        }
+
+        return expectedContext.sender.replaceTrack(targetMode === 'ASYNC' ? null : track)
+          .then(function () {
+            if (!isCurrent(expectedContext, expectedGeneration)) return false;
+            appliedMode = targetMode;
+            error = null;
+            failedMode = null;
+            try {
+              onApplied(targetMode, { source: targetSource, context: expectedContext });
+            } catch (callbackError) {
+              onEvent('applied-callback-error', { mode: targetMode,
+                message: callbackError && callbackError.message ? callbackError.message : String(callbackError) });
+            }
+            onEvent('transition-applied', { mode: targetMode, source: targetSource });
+            render();
+            return true;
+          });
+      }).catch(function (err) {
+        if (!isCurrent(expectedContext, expectedGeneration)) return false;
+        var message = err && err.message ? err.message : String(err);
+        if (desiredMode === attemptedMode) {
+          error = message;
+          failedMode = attemptedMode;
+        }
+        onEvent('transition-failed', { mode: attemptedMode, source: attemptedSource, message: message });
+        render();
+        return false;
+      });
+
+      queue = job.then(function () {}, function () {});
+      job.then(function () {
+        if (generation !== expectedGeneration) return;
+        pendingCount = Math.max(0, pendingCount - 1);
+        if (!pendingCount) lastQueuedMode = null;
+        render();
+        if (!pendingCount && appliedMode !== desiredMode && !error) reconcile();
+      });
+      return job;
+    }
+
+    function attach(nextContext) {
+      generation += 1;
+      context = nextContext || null;
+      policyMode = 'LIVE';
+      policySource = 'real';
+      overrideMode = null;
+      desiredMode = 'LIVE';
+      appliedMode = context ? 'LIVE' : 'UNAVAILABLE';
+      pendingCount = 0;
+      error = null;
+      failedMode = null;
+      queue = Promise.resolve();
+      lastQueuedMode = null;
+      onEvent(context ? 'context-attached' : 'context-unavailable', {});
+      render();
+      return !!context;
+    }
+
+    function invalidate() {
+      generation += 1;
+      context = null;
+      policyMode = 'LIVE';
+      policySource = 'real';
+      overrideMode = null;
+      desiredMode = 'LIVE';
+      appliedMode = 'UNAVAILABLE';
+      pendingCount = 0;
+      error = null;
+      failedMode = null;
+      queue = Promise.resolve();
+      lastQueuedMode = null;
+      onEvent('context-invalidated', {});
+      render();
+    }
+
+    function setPolicyMode(mode, source) {
+      if (mode !== 'LIVE' && mode !== 'ASYNC') return Promise.resolve(false);
+      policyMode = mode;
+      policySource = source || 'real';
+      setDesired();
+      render();
+      return reconcile();
+    }
+
+    function setManualOverride(mode) {
+      if (mode !== 'LIVE' && mode !== 'ASYNC') return Promise.resolve(false);
+      overrideMode = mode;
+      setDesired();
+      onEvent('manual-override', { mode: mode });
+      render();
+      return reconcile(true);
+    }
+
+    function clearManualOverride() {
+      overrideMode = null;
+      setDesired();
+      onEvent('manual-override-cleared', { desiredMode: desiredMode });
+      render();
+      return reconcile(true);
+    }
+
+    return {
+      attach: attach,
+      invalidate: invalidate,
+      setPolicyMode: setPolicyMode,
+      setManualOverride: setManualOverride,
+      clearManualOverride: clearManualOverride,
+      getState: snapshot
+    };
+  }
+
+  AVC.handoff = { create: create };
+})();

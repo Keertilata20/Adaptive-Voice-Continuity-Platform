@@ -38,7 +38,7 @@
     if (typeof current.reset === 'function') current.reset(currentMode);
 
     emit('Policy active: ' + current.name + ' ' + JSON.stringify(current.params || {}));
-    emit('Policy decisions are log-only; live audio will not be changed');
+    emit('Policy decisions propose a send mode; the app applies real-source proposals');
     return true;
   }
 
@@ -74,6 +74,15 @@
     };
   }
 
+  function reset(initialMode) {
+    if (!current) return false;
+    currentMode = initialMode === 'ASYNC' ? 'ASYNC' : 'LIVE';
+    history = [];
+    if (typeof current.reset === 'function') current.reset(currentMode);
+    emit('Policy state reset to ' + currentMode);
+    return true;
+  }
+
   function stop() {
     if (current && typeof current.reset === 'function') current.reset('LIVE');
     current = null;
@@ -90,6 +99,7 @@
   AVC.engine = {
     start: start,
     evaluate: evaluate,
+    reset: reset,
     stop: stop,
     describe: describe,
     historyLimit: HISTORY_LIMIT

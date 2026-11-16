@@ -1,5 +1,5 @@
-// Phase 2a step 3: announce log-only mode proposals to the peer.
-// This module deliberately does not control RTCRtpSender or audio tracks.
+// Tracks and announces the successfully applied per-direction send mode.
+// Media changes are performed by handoff.js, not by this announcement module.
 (function () {
   'use strict';
 

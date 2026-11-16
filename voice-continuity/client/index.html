@@ -29,14 +29,15 @@
   <h2>networkStats v1 (policy input, 1 s)</h2>
   <pre id="statsView">(monitor starts when the call is connected)</pre>
 
-  <h2>Policy decision (log-only)</h2>
-  <pre id="policyView">(policy starts when the call is connected; audio is not changed)</pre>
+  <h2>Policy decision and handoff</h2>
+  <pre id="policyView">(policy starts when the call is connected)</pre>
 
   <div class="dev" id="modeStatus" aria-live="polite">
-    <strong>Conversation modes (announced; audio unchanged)</strong><br>
-    <span id="localModeStatus">You → peer: LIVE (proposed)</span><br>
+    <strong>Conversation modes (per direction)</strong><br>
+    <span id="localModeStatus">You → peer: policy LIVE; desired LIVE; applied unavailable</span><br>
     <span id="peerModeStatus">Peer → you: unknown</span>
     <p id="modeMismatch" hidden>Directions differ</p>
+    <small>ASYNC pauses your live outgoing track. Recording and chunk sending stay manual.</small>
   </div>
 
   <div class="dev">
@@ -107,6 +108,7 @@
   <script src="probe.js"></script>
   <script src="policies/p1-naive.js"></script>
   <script src="engine.js"></script>
+  <script src="handoff.js"></script>
   <script src="modes.js"></script>
   <script src="async-recorder.js"></script>
   <script src="simulator.js"></script>

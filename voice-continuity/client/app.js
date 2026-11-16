@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  // Phase 1 (tunnel build) + Phase 2a steps 1-2: monitor and log-only policy.
+  // Adaptive Voice Continuity: monitor, policy decisions, and per-direction handoff.
 
   var ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }];
   var ICE_STALL_WARN_MS = 15000;
@@ -36,7 +36,7 @@
   var markTransferPhaseBtn = document.getElementById('markTransferPhaseBtn');
 
   var VERIFY_BTN_STOP = 'VERIFY: stop sending (replaceTrack(null))';
-  var VERIFY_BTN_RESUME = 'VERIFY: resume sending (replaceTrack(mic))';
+  var VERIFY_BTN_RESUME = 'VERIFY: return to P1 control';
 
   var ws = null;
   var pc = null;
@@ -48,15 +48,84 @@
   var candCount = { local: {}, remote: {} };
   var audioSender = null;
   var probeSession = null;
-  var verifyDetached = false;
-  var verifyTouched = false;
   var chunkUrls = [];
   var recorderMetrics = null;
+  var recorderStopping = false;
+  var asyncRecorder = null;
   var voiceTransfersByChunkId = Object.create(null);
   var receivedVoiceTransfers = Object.create(null);
+  var lastPeerMode = null;
+  var simulatedProposal = null;
+  var handoff = AVC.handoff.create({
+    onState: renderHandoffState,
+    onApplied: handleHandoffApplied,
+    onEvent: handleHandoffEvent
+  });
 
   function recordTransferEvent(type, details) {
     if (AVC.transferLog) AVC.transferLog.record(type, details);
+  }
+
+  function canRecordChunks() {
+    if (!asyncRecorder || !localStream || recorderStopping || asyncRecorder.isRecording()) return false;
+    var tracks = localStream.getAudioTracks();
+    if (!tracks.length || tracks[0].readyState !== 'live') return false;
+    var mode = handoff.getState();
+    if (mode.pending) return false;
+    if (mode.appliedMode === 'ASYNC') return true;
+    return mode.appliedMode === 'LIVE' && !!pc && pc.connectionState === 'connected';
+  }
+
+  function updateRecordingControls() {
+    recordChunksBtn.disabled = !canRecordChunks();
+    stopChunksBtn.disabled = !asyncRecorder || !asyncRecorder.isRecording();
+  }
+
+  function renderHandoffState(state) {
+    if (localModeStatus) {
+      var text = 'You -> peer: policy ' + state.policyMode + '; desired ' + state.desiredMode +
+        '; applied ' + state.appliedMode;
+      if (state.overrideMode) text += ' (VERIFY override)';
+      if (state.pending) text += ' (transition pending)';
+      if (state.error) text += ' (failed: ' + state.error + ')';
+      localModeStatus.textContent = text;
+    }
+    if (modeMismatch) {
+      modeMismatch.hidden = !lastPeerMode ||
+        (state.appliedMode !== 'LIVE' && state.appliedMode !== 'ASYNC') ||
+        lastPeerMode === state.appliedMode;
+    }
+    updateRecordingControls();
+    if (verifyBtn) {
+      verifyBtn.textContent = state.overrideMode ? VERIFY_BTN_RESUME : VERIFY_BTN_STOP;
+      verifyBtn.disabled = !state.connected || !pc || pc.connectionState !== 'connected' || state.pending;
+    }
+  }
+
+  function handleHandoffEvent(type, details) {
+    if (AVC.decisionLog) AVC.decisionLog.recordInputEvent('handoff-' + type, details);
+    if (type === 'transition-failed') {
+      log('Adaptive handoff failed (' + details.mode + '): ' + details.message);
+    }
+  }
+
+  function handleHandoffApplied(mode, details) {
+    if (AVC.monitor && AVC.monitor.isRunning()) AVC.monitor.setSendMode(mode);
+    if (AVC.modes) AVC.modes.setLocalMode(mode, details.source);
+    if (AVC.decisionLog) AVC.decisionLog.recordInputEvent('handoff-applied', {
+      mode: mode, source: details.source
+    });
+    log('Applied send mode: ' + mode + ' (' + details.source + ')');
+    if (mode === 'ASYNC') {
+      if (!asyncRecorder || !asyncRecorder.isRecording()) {
+        recordingStatus.textContent = 'ASYNC mode active. Start chunk recording when ready.';
+      }
+    } else if (mode === 'LIVE' && asyncRecorder && asyncRecorder.isRecording()) {
+      recorderStopping = true;
+      recordingStatus.textContent = 'LIVE mode active. Finalizing the current async chunk…';
+      asyncRecorder.stop();
+    }
+    renderHandoffState(handoff.getState());
   }
 
   function renderRecordingMetrics() {
@@ -146,8 +215,7 @@
       renderRecordingMetrics();
       recordingStatus.textContent = 'Recording microphone into separate chunks (' +
         (event.details.chunkMs / 1000) + ' s each).';
-      recordChunksBtn.disabled = true;
-      stopChunksBtn.disabled = false;
+      updateRecordingControls();
       log('Async chunk recording started (' + event.details.mimeType + ')');
     } else if (event.type === 'chunk-start' && event.details.restartOverheadMs !== null) {
       var gap = event.details.restartOverheadMs;
@@ -160,16 +228,16 @@
       log('Recorder boundary ' + (event.details.seq - 1) + ' -> ' + event.details.seq +
         ': stop-request-to-next-start ' + gap + ' ms (estimate, not audio-gap measurement)');
     } else if (event.type === 'stopped') {
+      recorderStopping = false;
       recordingStatus.textContent = 'Recording stopped. Download any chunks you want to keep.';
-      recordChunksBtn.disabled = !localStream || !pc || pc.connectionState !== 'connected';
-      stopChunksBtn.disabled = true;
+      updateRecordingControls();
       renderRecordingMetrics();
       log('Async chunk recording stopped (' + event.details.chunks + ' chunks total)');
     } else if (event.type === 'error') {
+      recorderStopping = false;
       if (recorderMetrics) recorderMetrics.errors += 1;
       recordingStatus.textContent = 'Recording error: ' + event.details.message;
-      recordChunksBtn.disabled = !localStream || !pc || pc.connectionState !== 'connected';
-      stopChunksBtn.disabled = true;
+      updateRecordingControls();
       renderRecordingMetrics();
       log('Async chunk recorder error: ' + event.details.message);
     }
@@ -457,7 +525,7 @@
     transfer.payload = null;
   }
 
-  var asyncRecorder = AVC.asyncRecorder ? AVC.asyncRecorder.create({
+  asyncRecorder = AVC.asyncRecorder ? AVC.asyncRecorder.create({
     chunkMs: 3000,
     onChunk: handleRecordedChunk,
     onEvent: handleRecordingEvent
@@ -465,9 +533,9 @@
 
   function renderModes(state) {
     if (!state) return;
-    localModeStatus.textContent = 'You -> peer: ' + state.localMode + ' (proposed; log-only)';
+    lastPeerMode = state.peerMode;
     peerModeStatus.textContent = 'Peer -> you: ' + (state.peerMode || 'unknown');
-    modeMismatch.hidden = !state.peerMode || state.peerMode === state.localMode;
+    renderHandoffState(handoff.getState());
   }
 
   if (AVC.modes) AVC.modes.start({
@@ -510,21 +578,30 @@
     statsView.textContent = JSON.stringify(policyStats, roundReplacer, 2);
     var decision = AVC.engine ? AVC.engine.evaluate(policyStats) : null;
     if (decision) {
+      if (statsSource === 'simulated') {
+        simulatedProposal = decision.mode;
+      } else {
+        simulatedProposal = null;
+        handoff.setPolicyMode(decision.mode, 'real');
+      }
+      var handoffState = handoff.getState();
       policyView.textContent = 'Policy: ' + decision.policy + '\n' +
-        'Proposed send mode: ' + decision.mode + '\n' +
+        'Policy send-mode proposal: ' + decision.mode + '\n' +
         'Applied send mode: ' + policyStats.sendMode + '\n' +
         'Input source: ' + statsSource + '\n' +
         'Thresholds: ' + JSON.stringify(decision.params) + '\n' +
-        'Audio action: none (log-only)';
+        'Handoff desired/applied: ' + handoffState.desiredMode + '/' + handoffState.appliedMode +
+        (handoffState.pending ? ' (pending)' : '') +
+        (handoffState.error ? '\nHandoff failure: ' + handoffState.error : '') +
+        (simulatedProposal ? '\nSimulated proposal (dry-run): ' + simulatedProposal : '');
       if (decision.changed) {
         var message = 'Policy decision: ' + decision.from + ' -> ' + decision.mode +
-          ' (log-only; audio unchanged)';
+          ' (' + statsSource + (statsSource === 'simulated' ? '; dry-run' : '; handoff requested') + ')';
         log(message);
         if (AVC.monitor) AVC.monitor.note(message);
         if (AVC.decisionLog) {
           AVC.decisionLog.recordTransition(decision, policyStats, statsSource, simulatorMetadata);
         }
-        if (AVC.modes) AVC.modes.setLocalMode(decision.mode, statsSource);
       }
     }
     var rr = dbg.rawRemoteInbound || {};
@@ -584,25 +661,14 @@
   // ---------- Dev-only VERIFY: replaceTrack(null) and back ----------
 
   async function toggleVerifySend() {
-    if (!audioSender) { log('VERIFY: no audio sender (not in a call)'); return; }
-    var mic = localStream && localStream.getAudioTracks()[0];
-    verifyTouched = true;
-    try {
-      if (!verifyDetached) {
-        await audioSender.replaceTrack(null);
-        verifyDetached = true;
-        verifyBtn.textContent = VERIFY_BTN_RESUME;
-        log('VERIFY: replaceTrack(null) done - live RTP should stop (watch packetsSent)');
-        if (AVC.monitor) AVC.monitor.note('VERIFY: replaceTrack(null) called');
-      } else {
-        await audioSender.replaceTrack(mic);
-        verifyDetached = false;
-        verifyBtn.textContent = VERIFY_BTN_STOP;
-        log('VERIFY: replaceTrack(mic) done - live RTP should resume');
-        if (AVC.monitor) AVC.monitor.note('VERIFY: replaceTrack(mic) called');
-      }
-    } catch (err) {
-      log('VERIFY replaceTrack error: ' + err.name + ' - ' + err.message);
+    var state = handoff.getState();
+    if (!state.connected) { log('VERIFY: no active media sender'); return; }
+    if (state.overrideMode) {
+      handoff.clearManualOverride();
+      log('VERIFY: returned control to the current P1 policy proposal');
+    } else {
+      handoff.setManualOverride('ASYNC');
+      log('VERIFY: temporarily detached live sending through the handoff controller');
     }
   }
 
@@ -626,8 +692,14 @@
     var details = event.details || {};
     if (AVC.decisionLog) AVC.decisionLog.recordInputEvent(event.type, details);
     if (event.type === 'source') {
+      var policyMode = handoff.getState().policyMode;
+      if (AVC.engine) AVC.engine.reset(policyMode);
+      simulatedProposal = null;
       log('Policy input source: ' + details.statsSource);
     } else if (event.type === 'script-start') {
+      var currentPolicyMode = handoff.getState().policyMode;
+      if (AVC.engine) AVC.engine.reset(currentPolicyMode);
+      simulatedProposal = null;
       log('Started simulated sequence: ' + details.scriptId);
     } else if (event.type === 'script-complete') {
       log('Completed simulated sequence: ' + details.scriptId);
@@ -733,6 +805,7 @@
   function closePeer() {
     clearTimeout(iceStallTimer);
     clearTimeout(audioCheckTimer);
+    handoff.invalidate();
     stopMonitor();
     if (probeSession) {
       probeSession.stop();
@@ -753,10 +826,9 @@
     pendingCandidates = [];
     candCount = { local: {}, remote: {} };
     audioSender = null;
-    verifyDetached = false;
-    verifyTouched = false;
     verifyBtn.disabled = true;
     verifyBtn.textContent = VERIFY_BTN_STOP;
+    updateRecordingControls();
   }
 
   function createPeer(isOfferer) {
@@ -783,6 +855,19 @@
       var sender = conn.addTrack(track, localStream);
       if (track.kind === 'audio') audioSender = sender;
     });
+    var senderForHandoff = audioSender;
+    var microphoneTrack = localStream.getAudioTracks()[0];
+    if (senderForHandoff && microphoneTrack) {
+      handoff.attach({
+        peerConnection: conn,
+        sender: senderForHandoff,
+        micTrack: microphoneTrack,
+        isCurrent: function () {
+          return pc === conn && audioSender === senderForHandoff &&
+            conn.signalingState !== 'closed';
+        }
+      });
+    }
 
     conn.onicecandidate = function (e) {
       if (e.candidate) {
@@ -805,11 +890,6 @@
       log('ICE state: ' + conn.iceConnectionState);
     };
 
-    // VERIFY item 2: replaceTrack must NOT need renegotiation.
-    conn.onnegotiationneeded = function () {
-      if (verifyTouched) log('VERIFY: negotiationneeded fired after replaceTrack (UNEXPECTED)');
-    };
-
     conn.onconnectionstatechange = function () {
       log('Connection state: ' + conn.connectionState);
       if (conn.connectionState === 'connected') {
@@ -819,14 +899,16 @@
         scheduleAudioCheck(conn);
         startMonitor(conn);
         if (AVC.modes) AVC.modes.announceCurrent();
-        verifyBtn.disabled = false;
-        recordChunksBtn.disabled = !asyncRecorder || asyncRecorder.isRecording();
+        renderHandoffState(handoff.getState());
+        updateRecordingControls();
       } else if (conn.connectionState === 'connecting') {
         setStatus('Connecting...');
       } else if (conn.connectionState === 'disconnected') {
         setStatus('Disconnected');
+        updateRecordingControls();
       } else if (conn.connectionState === 'failed') {
         setStatus('Connection failed');
+        updateRecordingControls();
         log('FAILED: ' + pathHint(conn));
       }
     };
@@ -933,8 +1015,13 @@
       case 'peer-left':
         recordTransferEvent('peer-left', {});
         log('Peer left');
+        if (asyncRecorder && asyncRecorder.isRecording()) {
+          recorderStopping = true;
+          asyncRecorder.stop();
+        }
         closePeer();
         if (AVC.modes) AVC.modes.reset();
+        updateRecordingControls();
         setStatus('Peer left. Waiting for the other peer...');
         break;
       case 'room-full':
@@ -996,13 +1083,16 @@
 
   function cleanup() {
     closePeer();
-    if (asyncRecorder && asyncRecorder.isRecording()) asyncRecorder.stop();
-    recordChunksBtn.disabled = true;
+    if (asyncRecorder && asyncRecorder.isRecording()) {
+      recorderStopping = true;
+      asyncRecorder.stop();
+    }
     if (AVC.modes) AVC.modes.reset();
     if (localStream) {
       localStream.getTracks().forEach(function (t) { t.stop(); });
       localStream = null;
     }
+    updateRecordingControls();
     if (ws) {
       var old = ws;
       ws = null;
@@ -1024,13 +1114,17 @@
   verifyBtn.addEventListener('click', toggleVerifySend);
   recordChunksBtn.addEventListener('click', function () {
     if (!asyncRecorder || !localStream) return;
+    if (!canRecordChunks()) return;
     clearRecordedChunks();
     if (!asyncRecorder.start(localStream)) {
       if (!window.MediaRecorder) recordingStatus.textContent = 'This browser does not support MediaRecorder.';
     }
   });
   stopChunksBtn.addEventListener('click', function () {
-    if (asyncRecorder) asyncRecorder.stop();
+    if (asyncRecorder && asyncRecorder.stop()) {
+      recorderStopping = true;
+      updateRecordingControls();
+    }
   });
   downloadTransferLogBtn.addEventListener('click', function () {
     if (AVC.transferLog && AVC.transferLog.download()) log('Transfer diagnostics downloaded (metadata only)');
