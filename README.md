@@ -116,5 +116,5 @@ Open the printed HTTPS URL on the phone and join the same room. The tunnel carri
 - [Controlled degradation test plan](voice-continuity/docs/phase2a-controlled-degradation-plan.txt) — repeatable Chrome DevTools packet-loss and delay profiles for one shaped desktop peer.
 - [Phase 2a shaped test and hysteresis record — 2026-11-14](voice-continuity/docs/phase2a-shaped-test-2026-11-14.txt) — phone–desktop impairment observations and revised P1 persistence/recovery policy.
 - [Phase 2b local recorder milestone — 2026-11-15](voice-continuity/docs/phase2b-local-recorder-2026-11-15.txt) — local recording scope and cross-device / long-session verification results.
-- [Phase 2b transfer prototype — 2026-11-15](voice-continuity/docs/phase2b-transfer-2026-11-15.txt) — transient relay protocol, bounds, acknowledgement/retry behavior, and the pending desktop/phone verification.
+- [Phase 2b transfer prototype — 2026-11-15, reliability refinement 2026-11-16](voice-continuity/docs/phase2b-transfer-2026-11-15.txt) — stable chunk identity, deduplication, delivery status semantics, and the manual verification plan.
 - The 2026-11-15 simulator and mode-announcement observations are appended to the Phase 2a shaped test record.

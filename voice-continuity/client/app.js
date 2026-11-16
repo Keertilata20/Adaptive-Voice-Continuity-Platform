@@ -49,9 +49,8 @@
   var verifyTouched = false;
   var chunkUrls = [];
   var recorderMetrics = null;
-  var pendingVoiceTransfers = Object.create(null);
+  var voiceTransfersByChunkId = Object.create(null);
   var receivedVoiceTransfers = Object.create(null);
-  var receivedVoiceOrder = [];
 
   function renderRecordingMetrics() {
     if (!recorderMetrics) {
@@ -84,7 +83,8 @@
     var audio = document.createElement('audio');
     var download = document.createElement('a');
     var ext = /ogg/i.test(chunk.mimeType) ? 'ogg' : (/mp4/i.test(chunk.mimeType) ? 'm4a' : 'webm');
-    title.textContent = 'Chunk ' + chunk.seq + ' — ' + (chunk.durationMs / 1000).toFixed(1) + ' s, ' + chunk.size + ' bytes';
+    title.textContent = 'Chunk ' + chunk.seq + ' — ' + (chunk.durationMs / 1000).toFixed(1) +
+      ' s, ' + chunk.size + ' bytes — ID ' + chunk.chunkId;
     audio.controls = true;
     audio.preload = 'metadata';
     audio.src = url;
@@ -93,11 +93,27 @@
     download.textContent = 'Download chunk ' + chunk.seq;
     var transferStatus = document.createElement('span');
     var sendChunkBtn = document.createElement('button');
+    var transfer = {
+      chunkId: chunk.chunkId,
+      chunk: chunk,
+      status: transferStatus,
+      button: sendChunkBtn,
+      state: 'idle',
+      attemptsThisCycle: 0,
+      totalAttempts: 0,
+      attemptStates: Object.create(null),
+      timer: null,
+      operation: 0,
+      payload: null,
+      everForwarded: false,
+      everAcknowledged: false
+    };
+    voiceTransfersByChunkId[chunk.chunkId] = transfer;
     sendChunkBtn.type = 'button';
     sendChunkBtn.textContent = 'Send to peer';
     transferStatus.textContent = ' Not sent';
     sendChunkBtn.addEventListener('click', function () {
-      sendVoiceChunk(chunk, transferStatus, sendChunkBtn);
+      sendVoiceChunk(transfer);
     });
     item.appendChild(title);
     item.appendChild(audio);
@@ -151,80 +167,119 @@
     recordedChunks.textContent = '';
   }
 
-  function failVoiceTransfer(messageId, message) {
-    var transfer = pendingVoiceTransfers[messageId];
-    if (!transfer) return;
+  function hasPossibleDelivery(transfer) {
+    return Object.keys(transfer.attemptStates).some(function (attempt) {
+      var state = transfer.attemptStates[attempt];
+      return state !== 'not-forwarded' && state !== 'not-sent';
+    });
+  }
+
+  function failVoiceTransfer(transfer, message) {
     clearTimeout(transfer.timer);
-    transfer.status.textContent = ' Failed: ' + message;
+    transfer.timer = null;
+    var attempts = Object.keys(transfer.attemptStates);
+    var definitelyNotDelivered = attempts.length === 0 || !hasPossibleDelivery(transfer);
+    if (transfer.everAcknowledged) {
+      transfer.state = 'delivered';
+      transfer.status.textContent = ' Previously delivered; this resend is unconfirmed. You can resend.';
+    } else if (definitelyNotDelivered) {
+      transfer.state = 'not-delivered';
+      transfer.status.textContent = ' Not delivered: ' + message + '. You can resend.';
+    } else {
+      transfer.state = 'unconfirmed';
+      transfer.status.textContent = ' Delivery unconfirmed: ' + message + '. You can resend.';
+    }
     transfer.button.disabled = false;
-    delete pendingVoiceTransfers[messageId];
-    log('Voice chunk ' + transfer.seq + ' transfer failed: ' + message);
+    transfer.button.textContent = 'Send again';
+    log('Voice chunk ' + transfer.chunk.seq + ' (' + transfer.chunkId + ') status: ' + transfer.state +
+      ' — ' + message);
   }
 
   function attemptVoiceTransfer(transfer) {
-    if (!pendingVoiceTransfers[transfer.messageId]) return;
-    if (transfer.attempts >= 3) {
-      failVoiceTransfer(transfer.messageId, 'peer did not acknowledge after 3 attempts');
+    if (transfer.state !== 'sending') return;
+    if (transfer.attemptsThisCycle >= 3) {
+      clearTimeout(transfer.timer);
+      transfer.timer = null;
+      transfer.state = 'timed-out';
+      transfer.payload = null;
+      transfer.status.textContent = transfer.everAcknowledged ?
+        ' Previously delivered; this resend timed out without acknowledgement. You can resend.' :
+        ' Timed out — no acknowledgement; delivery unconfirmed. You can resend.';
+      transfer.button.disabled = false;
+      transfer.button.textContent = 'Send again';
+      log('Voice chunk ' + transfer.chunk.seq + ' (' + transfer.chunkId + ') timed out; delivery is unconfirmed');
       return;
     }
-    transfer.attempts += 1;
-    if (!send({ type: 'voice-chunk', messageId: transfer.messageId, payload: transfer.payload })) {
-      failVoiceTransfer(transfer.messageId, 'signaling connection is unavailable');
+    transfer.attemptsThisCycle += 1;
+    transfer.totalAttempts += 1;
+    var attempt = transfer.totalAttempts;
+    transfer.attemptStates[attempt] = 'awaiting-server';
+    if (!send({ type: 'voice-chunk', chunkId: transfer.chunkId, messageId: transfer.chunkId,
+      attempt: attempt, payload: transfer.payload })) {
+      transfer.attemptStates[attempt] = 'not-sent';
+      failVoiceTransfer(transfer, 'signaling connection is unavailable');
       return;
     }
-    transfer.status.textContent = ' Sending (attempt ' + transfer.attempts + '/3)';
+    transfer.status.textContent = ' Sending (attempt ' + transfer.attemptsThisCycle + '/3)';
+    log('Sending voice chunk ' + transfer.chunk.seq + ' (' + transfer.chunkId + ') attempt ' +
+      transfer.attemptsThisCycle + '/3');
     transfer.timer = setTimeout(function () { attemptVoiceTransfer(transfer); }, 1800);
   }
 
-  function sendVoiceChunk(chunk, status, button) {
+  function sendVoiceChunk(transfer) {
+    if (transfer.state === 'preparing' || transfer.state === 'sending') return;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      status.textContent = ' Signaling is not connected.';
+      transfer.status.textContent = transfer.everAcknowledged ?
+        ' Previously delivered; this resend was not sent (signaling unavailable).' :
+        (hasPossibleDelivery(transfer) ?
+          ' Resend was not sent; an earlier delivery attempt remains unconfirmed.' :
+          ' Not sent: signaling is not connected.');
       return;
     }
-    if (chunk.size > 192 * 1024) {
-      status.textContent = ' Too large to send (192 KiB limit).';
+    if (transfer.chunk.size > 192 * 1024) {
+      transfer.status.textContent = ' Not delivered: chunk exceeds the 192 KiB limit.';
       return;
     }
-    button.disabled = true;
-    status.textContent = ' Preparing chunk…';
+    transfer.operation += 1;
+    var operation = transfer.operation;
+    transfer.state = 'preparing';
+    transfer.attemptsThisCycle = 0;
+    transfer.button.disabled = true;
+    transfer.status.textContent = ' Preparing chunk for transfer…';
     var reader = new FileReader();
     reader.onerror = function () {
-      status.textContent = ' Could not read this audio chunk.';
-      button.disabled = false;
+      if (operation !== transfer.operation) return;
+      failVoiceTransfer(transfer, 'could not read this audio chunk');
     };
     reader.onload = function () {
+      if (operation !== transfer.operation || transfer.state !== 'preparing') return;
       var dataUrl = String(reader.result || '');
       var comma = dataUrl.indexOf(',');
       if (comma < 0) {
-        status.textContent = ' Could not encode this audio chunk.';
-        button.disabled = false;
+        failVoiceTransfer(transfer, 'could not encode this audio chunk');
         return;
       }
-      var messageId = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2);
-      var transfer = {
-        messageId: messageId,
-        seq: chunk.seq,
-        payload: {
-          seq: chunk.seq,
-          durationMs: chunk.durationMs,
-          mimeType: chunk.mimeType,
-          size: chunk.size,
-          base64: dataUrl.slice(comma + 1)
-        },
-        status: status,
-        button: button,
-        attempts: 0,
-        timer: null
+      transfer.payload = {
+        seq: transfer.chunk.seq,
+        durationMs: transfer.chunk.durationMs,
+        mimeType: transfer.chunk.mimeType,
+        size: transfer.chunk.size,
+        base64: dataUrl.slice(comma + 1)
       };
-      pendingVoiceTransfers[messageId] = transfer;
+      transfer.state = 'sending';
       attemptVoiceTransfer(transfer);
     };
-    reader.readAsDataURL(chunk.blob);
+    reader.readAsDataURL(transfer.chunk.blob);
   }
 
   function receiveVoiceChunk(message) {
-    if (receivedVoiceTransfers[message.messageId]) {
-      send({ type: 'voice-ack', messageId: message.messageId });
+    var chunkId = message.chunkId || message.messageId;
+    if (typeof chunkId !== 'string' || !chunkId) {
+      log('Rejected received voice chunk without an identity');
+      return;
+    }
+    if (receivedVoiceTransfers[chunkId]) {
+      send({ type: 'voice-ack', chunkId: chunkId, messageId: chunkId, attempt: message.attempt });
       return;
     }
     try {
@@ -241,7 +296,7 @@
       var download = document.createElement('a');
       var ext = /ogg/i.test(payload.mimeType) ? 'ogg' : (/mp4/i.test(payload.mimeType) ? 'm4a' : 'webm');
       title.textContent = 'Received chunk ' + payload.seq + ' — ' +
-        (payload.durationMs / 1000).toFixed(1) + ' s, ' + payload.size + ' bytes';
+        (payload.durationMs / 1000).toFixed(1) + ' s, ' + payload.size + ' bytes — ID ' + chunkId;
       audio.controls = true;
       audio.preload = 'metadata';
       audio.src = url;
@@ -252,28 +307,65 @@
       item.appendChild(audio);
       item.appendChild(document.createElement('br'));
       item.appendChild(download);
-      if (!receivedVoiceOrder.length) receivedChunks.textContent = '';
+      if (!Object.keys(receivedVoiceTransfers).length) receivedChunks.textContent = '';
       receivedChunks.appendChild(item);
-      receivedVoiceTransfers[message.messageId] = true;
-      receivedVoiceOrder.push(message.messageId);
-      if (receivedVoiceOrder.length > 100) {
-        delete receivedVoiceTransfers[receivedVoiceOrder.shift()];
-      }
-      send({ type: 'voice-ack', messageId: message.messageId });
-      log('Received voice chunk ' + payload.seq + ' and acknowledged receipt');
+      receivedVoiceTransfers[chunkId] = true;
+      send({ type: 'voice-ack', chunkId: chunkId, messageId: chunkId, attempt: message.attempt });
+      log('Received voice chunk ' + payload.seq + ' (' + chunkId + ') and acknowledged receipt');
     } catch (err) {
       log('Could not receive voice chunk: ' + err.message);
     }
   }
 
-  function handleVoiceAck(messageId) {
-    var transfer = pendingVoiceTransfers[messageId];
+  function handleVoiceAck(message) {
+    var chunkId = message.chunkId || message.messageId;
+    var transfer = voiceTransfersByChunkId[chunkId];
     if (!transfer) return;
     clearTimeout(transfer.timer);
-    transfer.status.textContent = ' Acknowledged by peer';
-    transfer.button.disabled = true;
-    delete pendingVoiceTransfers[messageId];
-    log('Peer acknowledged voice chunk ' + transfer.seq);
+    transfer.timer = null;
+    transfer.operation += 1;
+    transfer.everAcknowledged = true;
+    transfer.state = 'delivered';
+    transfer.payload = null;
+    transfer.status.textContent = ' Delivered — acknowledged by peer. You can resend; duplicate display is suppressed.';
+    transfer.button.disabled = false;
+    transfer.button.textContent = 'Send again';
+    log('Peer acknowledged voice chunk ' + transfer.chunk.seq + ' (' + transfer.chunkId + ')');
+  }
+
+  function handleVoiceForwarded(message) {
+    var chunkId = message.chunkId || message.messageId;
+    var transfer = voiceTransfersByChunkId[chunkId];
+    if (!transfer) return;
+    if (Number.isInteger(message.attempt) && transfer.attemptStates[message.attempt] === 'awaiting-server') {
+      transfer.attemptStates[message.attempt] = 'forwarded';
+    }
+    transfer.everForwarded = true;
+    if (transfer.state === 'sending') {
+      transfer.status.textContent = ' Forwarded to peer; awaiting recipient acknowledgement.';
+    } else if (transfer.state === 'timed-out') {
+      transfer.state = transfer.everAcknowledged ? 'delivered' : 'unconfirmed';
+      transfer.status.textContent = transfer.everAcknowledged ?
+        ' Previously delivered; server forwarded this resend, but no new acknowledgement has arrived.' :
+        ' Server forwarded the chunk after timeout; recipient delivery is unconfirmed. You can resend.';
+      transfer.button.disabled = false;
+    }
+  }
+
+  function handleVoiceError(message) {
+    var chunkId = message.chunkId || message.messageId;
+    var transfer = voiceTransfersByChunkId[chunkId];
+    if (!transfer) return;
+    if (transfer.everAcknowledged && transfer.state === 'delivered') return;
+    var attempt = Number.isInteger(message.attempt) ? message.attempt : null;
+    if (attempt !== null && transfer.attemptStates[attempt] !== 'awaiting-server') return;
+    if (attempt !== null) {
+      transfer.attemptStates[attempt] = message.notForwarded ? 'not-forwarded' : 'unknown';
+    }
+    clearTimeout(transfer.timer);
+    transfer.timer = null;
+    failVoiceTransfer(transfer, message.message || 'server could not forward this attempt');
+    transfer.payload = null;
   }
 
   var asyncRecorder = AVC.asyncRecorder ? AVC.asyncRecorder.create({
@@ -740,10 +832,13 @@
         receiveVoiceChunk(msg);
         break;
       case 'voice-ack':
-        handleVoiceAck(msg.messageId);
+        handleVoiceAck(msg);
+        break;
+      case 'voice-forwarded':
+        handleVoiceForwarded(msg);
         break;
       case 'voice-error':
-        failVoiceTransfer(msg.messageId, msg.message || 'server rejected the chunk');
+        handleVoiceError(msg);
         break;
       case 'peer-left':
         log('Peer left');

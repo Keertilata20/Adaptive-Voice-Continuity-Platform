@@ -12,6 +12,12 @@
     return '';
   }
 
+  function createRecordingId() {
+    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+    return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) +
+      '-' + Math.random().toString(36).slice(2);
+  }
+
   function create(options) {
     options = options || {};
     var chunkMs = options.chunkMs || 3000;
@@ -24,6 +30,7 @@
     var stopping = false;
     var seq = 0;
     var previousStopRequestedAt = null;
+    var recordingId = null;
 
     function emit(type, details) {
       onEvent({ type: type, details: details || {} });
@@ -63,7 +70,8 @@
           var blob = new Blob(parts, { type: thisRecorder.mimeType || mimeType || 'application/octet-stream' });
           if (blob.size) {
             seq += 1;
-            onChunk({ seq: seq, blob: blob, mimeType: blob.type, size: blob.size,
+            onChunk({ chunkId: recordingId + '-' + seq, seq: seq, blob: blob,
+              mimeType: blob.type, size: blob.size,
               tStart: startedAt, tEnd: stopRequestedAt,
               durationMs: Math.max(0, stopRequestedAt - startedAt) });
           }
@@ -109,7 +117,11 @@
         stream = new MediaStream(tracks);
         active = true;
         stopping = false;
-        emit('started', { chunkMs: chunkMs, mimeType: chooseMimeType() || 'browser default' });
+        recordingId = createRecordingId();
+        seq = 0;
+        previousStopRequestedAt = null;
+        emit('started', { chunkMs: chunkMs, mimeType: chooseMimeType() || 'browser default',
+          recordingId: recordingId });
         startChunk();
         return active;
       },

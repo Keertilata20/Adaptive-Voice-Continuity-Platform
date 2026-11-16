@@ -82,17 +82,20 @@ function otherPeer(ws) {
 function handleVoiceChunk(ws, msg) {
   const target = otherPeer(ws);
   const payload = msg.payload;
-  const invalid = function (reason) {
-    sendJson(ws, { type: 'voice-error', messageId: msg.messageId, message: reason });
+  const chunkId = typeof msg.chunkId === 'string' ? msg.chunkId : msg.messageId;
+  const attempt = Number.isInteger(msg.attempt) && msg.attempt > 0 ? msg.attempt : undefined;
+  const voiceError = function (reason, notForwarded) {
+    sendJson(ws, { type: 'voice-error', chunkId: chunkId, messageId: chunkId,
+      attempt: attempt, notForwarded: notForwarded, message: reason });
   };
   if (!ws.room) return;
   if (!target || target.readyState !== WebSocket.OPEN) {
-    invalid('Peer is not connected.');
+    voiceError('Peer is not connected.', true);
     return;
   }
-  if (typeof msg.messageId !== 'string' || msg.messageId.length > 128 ||
-      !/^[a-zA-Z0-9_-]+$/.test(msg.messageId)) {
-    invalid('Invalid voice chunk message ID.');
+  if (typeof chunkId !== 'string' || chunkId.length > 128 ||
+      !/^[a-zA-Z0-9_-]+$/.test(chunkId)) {
+    voiceError('Invalid voice chunk ID.', true);
     return;
   }
   if (!payload || typeof payload !== 'object' ||
@@ -104,17 +107,19 @@ function handleVoiceChunk(ws, msg) {
       }) ||
       typeof payload.base64 !== 'string' || payload.base64.length > Math.ceil(MAX_VOICE_BYTES * 4 / 3) + 8 ||
       !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(payload.base64)) {
-    invalid('Invalid or oversized voice chunk.');
+    voiceError('Invalid or oversized voice chunk.', true);
     return;
   }
   const data = Buffer.from(payload.base64, 'base64');
   if (!data.length || data.length > MAX_VOICE_BYTES || data.length !== payload.size) {
-    invalid('Voice chunk size validation failed.');
+    voiceError('Voice chunk size validation failed.', true);
     return;
   }
-  sendJson(target, {
+  const forwarded = {
     type: 'voice-chunk',
-    messageId: msg.messageId,
+    chunkId: chunkId,
+    messageId: chunkId,
+    attempt: attempt,
     payload: {
       seq: payload.seq,
       durationMs: payload.durationMs,
@@ -122,13 +127,27 @@ function handleVoiceChunk(ws, msg) {
       size: data.length,
       base64: payload.base64
     }
-  });
+  };
+  try {
+    target.send(JSON.stringify(forwarded), function (err) {
+      if (err) {
+        voiceError('Could not forward the chunk to the peer.', false);
+      } else {
+        sendJson(ws, { type: 'voice-forwarded', chunkId: chunkId, messageId: chunkId,
+          attempt: attempt });
+      }
+    });
+  } catch (err) {
+    voiceError('Could not forward the chunk to the peer.', false);
+  }
 }
 
 function relayVoiceAck(ws, msg) {
-  if (!ws.room || typeof msg.messageId !== 'string' || msg.messageId.length > 128) return;
+  const chunkId = typeof msg.chunkId === 'string' ? msg.chunkId : msg.messageId;
+  if (!ws.room || typeof chunkId !== 'string' || chunkId.length > 128) return;
   const target = otherPeer(ws);
-  if (target) sendJson(target, { type: 'voice-ack', messageId: msg.messageId });
+  if (target) sendJson(target, { type: 'voice-ack', chunkId: chunkId, messageId: chunkId,
+    attempt: Number.isInteger(msg.attempt) && msg.attempt > 0 ? msg.attempt : undefined });
 }
 
 function leaveRoom(ws) {
