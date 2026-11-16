@@ -227,3 +227,44 @@ alone. Before editing transfer logic, export both endpoints' raw JSON, verify
 both pages and the server are running the same current revision, and inspect
 the matching `sender-server-error` event's `attempt` and `notForwarded` fields.
 No implementation behavior was changed for this assessment.
+
+DISCONNECTED-RECIPIENT CONTRACT FOLLOW-UP — 2026-11-17
+-----------------------------------------------------
+The earlier diagnostic discrepancy was retested with the server freshly
+restarted and browser sessions refreshed. Desktop Chrome and an Android
+Chrome phone joined the same room. The phone disconnected, and the desktop
+sent a new voice chunk.
+
+The server detected that the recipient was disconnected and emitted this
+`voice-error` payload:
+
+    {
+      "type": "voice-error",
+      "chunkId": "7bbdede4-a702-4bfd-a3b8-a2cfb66610fa-1",
+      "messageId": "7bbdede4-a702-4bfd-a3b8-a2cfb66610fa-1",
+      "attempt": 1,
+      "notForwarded": true,
+      "message": "Peer is not connected."
+    }
+
+Chrome DevTools WebSocket Messages confirmed that the browser received the
+complete payload emitted by the server. The frontend displayed
+“Not delivered” and offered “Send again.” After the phone rejoined, the desktop
+manually resent the original chunk with the same chunk ID. The phone received
+it and sent an ACK; the desktop marked the transfer delivered.
+
+Verified in this follow-up:
+
+- Server-to-browser error payload propagation, including `attempt` and
+  `notForwarded`.
+- Frontend disconnected-peer status handling (“Not delivered”).
+- Manual resend with the original chunk identity and successful ACK recovery.
+- The temporary server diagnostic log used to inspect the emitted error
+  payload was removed after evidence collection.
+- No transfer logic was changed during this investigation.
+
+This follow-up resolves the disconnected-recipient response/status discrepancy
+for the freshly restarted server and refreshed browser sessions used in this
+test. It does not change the earlier test observations, and it provides no
+evidence that packet-loss or latency impairment affected the WebSocket path;
+those impairment results remain **unverified**.
