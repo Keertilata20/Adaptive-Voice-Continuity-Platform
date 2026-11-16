@@ -21,13 +21,13 @@ The central research contribution is the implementation and comparison of plugga
 | Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
 | P1 threshold policy | Implemented in log-only mode; requires 3 consecutive degraded samples to propose ASYNC and 5 recovered samples to propose LIVE, with separate recovery thresholds; first shaped phone–desktop run recorded |
 | Mode controller and peer announcements | Implemented in verification mode; desktop simulator proposals were observed on the phone; audio tracks remain unchanged |
-| Manual async voice recording and transfer | User passed desktop–desktop and bidirectional desktop–Android scenarios, stable IDs/deduplication, delayed ACK/retries, and receiver disconnection; metadata-only transfer diagnostics export added for the pending impairment evaluation |
+| Manual async voice recording and transfer | User passed desktop–desktop and bidirectional desktop–Android scenarios, stable IDs/deduplication, delayed ACK/retries, and receiver disconnection. A 2026-11-16 run with DevTools loss/latency profiles delivered successfully, but whether those profiles impaired the WebSocket transfer path is unverified. |
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
 | Automatic live/async audio switching | Not implemented; mode proposals are announced for verification only |
 | Persistent store and automatic async delivery | Not implemented; current manual transfer relays one selected chunk at a time and does not save it on the server |
 | Unified conversation thread and delivery state | Not implemented yet |
-| Controlled WebRTC degradation testing | One phone–desktop run produced large loss/RTT spikes; later DevTools profile runs were inconclusive; transfer-specific loss/bandwidth/outage testing remains pending |
+| Controlled network degradation testing | WebRTC shaped observations exist; manual transfer under DevTools 10% loss and 200 ms profiles succeeded, but profile effect on the WebSocket transfer path is unverified; controlled transfer impairment testing remains pending |
 | Comparative policy evaluation | Not implemented yet |
 
 The monitor is measurement-only and P1 currently proposes modes without applying them. The manual send-track control is a verification aid, not automatic switching. Voice chunks can now be manually relayed to the peer, but policy-triggered recording, automatic delivery, persistent storage, and live/async audio handoff are not implemented.

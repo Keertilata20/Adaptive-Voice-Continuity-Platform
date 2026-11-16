@@ -182,3 +182,48 @@ Test a baseline, 10% packet loss, 200 ms added latency, recovery, and a genuine
 recipient disconnect as separate phases. Add manual phase markers on both
 endpoints. Confirm the chosen shaper affects the WebSocket transfer path; do
 not infer that from the selected profile alone.
+
+NETWORK PROFILE CHECK — 2026-11-16
+---------------------------------
+The user reported this additional desktop Chrome → Android Chrome run:
+
+- Baseline: transfer acknowledged in about 271 ms.
+- DevTools “Packet Loss 10%” profile (0 ms latency, no bandwidth cap): three
+  chunks acknowledged in 226 ms, 187 ms, and 264 ms; each used one attempt.
+- DevTools “200 ms” latency profile (0% loss, no bandwidth cap): two chunks
+  acknowledged in 275 ms and 332 ms.
+- Recovery after the profiles: transfer succeeded.
+- Disconnected Android receiver: the desktop sender received “Peer is not
+  connected.”, but its report showed `forwarding-unknown` and “Delivery
+  unconfirmed”; after Android rejoined, a manual resend using the same chunk
+  ID was acknowledged and delivered.
+
+Assessment: the transfers succeeded under the selected profile settings, but
+the available evidence does not show that either profile affected the app's
+WebSocket path. The 10% loss run had no retransmissions and the ACK times were
+near the baseline; that is insufficient to call it an impairment pass or
+failure. The two latency samples also do not establish the actual added
+latency. Keep both impairment results marked **unverified**.
+
+Transport investigation: manual chunk envelopes are JSON messages over the
+app's `ws:`/`wss:` signaling connection, relayed by the Node `ws` server; they
+are not sent over the WebRTC media or probe data channel. Chrome DevTools
+documents WebSocket throttling, but the documentation does not establish that
+the profile's packet-loss setting produces the intended packet loss on this
+TCP-based WebSocket transfer. For a controlled follow-up, verify the selected
+WebSocket request in Network → WS → Messages and compare timing with a baseline
+while applying a deliberately obvious latency/throughput profile. Use a
+network shaper that explicitly covers the client/server TCP route for packet
+loss, and retain sender and receiver diagnostics plus phase markers. Do not
+count the profile dropdown selection itself as proof of shaping.
+
+Diagnostic discrepancy to resolve before changing behavior: current server
+code marks the “Peer is not connected” path `notForwarded: true`; the current
+client should then classify that attempt as `not-forwarded` and show “Not
+delivered.” The reported `forwarding-unknown` / “Delivery unconfirmed” result
+does not match that path. The pasted report names diagnostics JSON files but
+does not include their event rows, so this cannot be resolved from the report
+alone. Before editing transfer logic, export both endpoints' raw JSON, verify
+both pages and the server are running the same current revision, and inspect
+the matching `sender-server-error` event's `attempt` and `notForwarded` fields.
+No implementation behavior was changed for this assessment.
