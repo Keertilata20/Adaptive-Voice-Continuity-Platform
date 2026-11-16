@@ -8,7 +8,8 @@ The local recorder passed user-run desktop Chrome and Android Chrome checks,
 including 10-minute sessions. This prototype adds an explicit per-chunk Send
 action so one selected local chunk can be relayed to the other peer and played
 or downloaded there. It is intentionally separate from automatic policy
-switching and has not yet been verified in a browser session.
+switching. The planned manual transfer scenarios were user-verified on
+desktop Chrome and Android Chrome on 2026-11-16; see the test report below.
 
 TRANSFER FLOW
 -------------
@@ -75,9 +76,9 @@ BOUNDS AND LIMITATIONS
   by clicking Send again, with the same stable chunk ID.
 - Received chunks exist only in the receiving page until downloaded. No
   ordering/thread history is persisted across reloads.
-- Chunk retry and de-duplication are best-effort prototype behavior; the
-  implementation is not yet evaluated under packet loss or constrained
-  bandwidth.
+- Chunk retry and de-duplication passed the manual scenarios below but remain
+  unevaluated under packet loss, constrained bandwidth, prolonged outages,
+  page refreshes, or server restarts.
 - The server accepts the legacy messageId-only form and emits messageId as an
   alias for older clients. A new sender can interoperate with an older
   receiver through the updated server because messageId carries the stable
@@ -87,10 +88,45 @@ BOUNDS AND LIMITATIONS
   updated server for retry status and the stable-identity guarantees. Refresh
   both browser pages after updating the app.
 
-MANUAL VERIFICATION PLAN (PENDING)
----------------------------------
-First restart the server and refresh both pages so the sender, receiver, and
-server all run the updated code. Keep the sender page in the foreground.
+MANUAL VERIFICATION REPORT — 2026-11-16
+--------------------------------------
+Status: all six planned manual scenarios were reported as passed by the user.
+
+1. **Basic desktop–desktop transfer — PASSED.** Two desktop Chrome peers
+   joined the same room. Multiple chunks were sent individually; the
+   receiver displayed identifiable sequence numbers, played chunks
+   independently, and downloaded playable files. The sender received an
+   acknowledgement.
+2. **Cross-device transfer in both directions — PASSED.** Desktop sent to
+   Android and Android sent to desktop. The receiving device displayed,
+   played, and downloaded chunks; the senders received acknowledgements.
+3. **Stable ID and duplicate suppression — PASSED.** Re-sending the same
+   recorded chunk reused its ID and did not create another receiver player.
+   A different recorded chunk had a distinct ID. The duplicate check was
+   repeated across desktop and Android.
+4. **Delayed ACK and automatic retries — PASSED.** The connected recipient's
+   event loop was deliberately blocked with DevTools while the sender sent a
+   chunk. The sender logged three attempts. When the recipient resumed, it
+   displayed the chunk once and its late acknowledgement changed sender state
+   to delivered.
+5. **Receiver disconnection, desktop receiver — PASSED.** With desktop hung
+   up, the phone sender reported “Not delivered: peer is not connected” and
+   stopped retrying. After desktop rejoined, the phone manually resent the
+   same chunk and delivery was acknowledged.
+6. **Receiver disconnection, phone receiver — PASSED.** With the phone
+   disconnected, the desktop sender stopped automatic retries. After the
+   phone rejoined, the desktop manually resent the chunks and received
+   acknowledgement.
+
+The report confirms manual exercise of these cases on desktop Chrome and
+Android Chrome. Browser version strings and per-case timestamps were not
+included in the user report.
+
+MANUAL TEST METHOD / LIMITS
+---------------------------
+For reproduction, restart the server and refresh both pages so the sender,
+receiver, and server all run the updated code. Keep the sender page in the
+foreground. The cases below describe the tested procedures.
 
 1. **Repeated manual sends:** in a desktop-desktop room, record a chunk and
    send it. After acknowledgement, click Send again on that same chunk.
@@ -114,10 +150,12 @@ server all run the updated code. Keep the sender page in the foreground.
    timer continues. Rejoin the recipient and manually resend; confirm the
    same chunk ID is used and one entry appears.
 4. Repeat basic repeated-send and playback checks with desktop Chrome and
-   Android Chrome as peers. Record browser/device versions and any issue.
+   Android Chrome as peers. For disconnection, test each endpoint as the
+   receiver, as described in cases 5 and 6 above.
 
 The DevTools event-loop delay is a controlled local test aid, not a network
-impairment. Do not treat implemented retry logic as verified until these
-checks are completed. Do not connect transfers to automatic policy actions
-as part of this test. After the manual checks pass, test transfers under a
-controlled network impairment profile as a separate milestone.
+impairment. The report does not establish transfer reliability under packet
+loss, constrained bandwidth, prolonged network outages, page refreshes, or
+server restarts. These conditions remain untested and should be evaluated as
+a separate milestone. Transfers remain manual and are not connected to
+automatic policy actions.
