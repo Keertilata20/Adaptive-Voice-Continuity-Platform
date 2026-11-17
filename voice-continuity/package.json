@@ -5,7 +5,8 @@
   "description": "Adaptive Voice Continuity Platform - log-only P1 policy, simulator, and WebRTC probes",
   "main": "server/server.js",
   "scripts": {
-    "start": "node server/server.js"
+    "start": "node server/server.js",
+    "test": "node --test"
   },
   "dependencies": {
     "ws": "7.5.9"

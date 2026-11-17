@@ -47,8 +47,10 @@
 
     var readOnlyHistory = Object.freeze(history.slice());
     var proposed;
+    var diagnostics = null;
     try {
       proposed = current.getMode(networkStats, readOnlyHistory);
+      if (typeof current.getDiagnostics === 'function') diagnostics = current.getDiagnostics();
     } catch (err) {
       emit('Policy error: ' + err.message + '; keeping ' + currentMode);
       proposed = currentMode;
@@ -70,7 +72,10 @@
       mode: currentMode,
       from: from,
       changed: from !== currentMode,
-      historyLength: readOnlyHistory.length
+      historyLength: readOnlyHistory.length,
+      reason: diagnostics && diagnostics.reason ? diagnostics.reason :
+        (from !== currentMode ? 'policy-transition' : 'policy-mode-unchanged'),
+      diagnostics: diagnostics
     };
   }
 

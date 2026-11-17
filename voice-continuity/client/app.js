@@ -36,7 +36,7 @@
   var markTransferPhaseBtn = document.getElementById('markTransferPhaseBtn');
 
   var VERIFY_BTN_STOP = 'VERIFY: stop sending (replaceTrack(null))';
-  var VERIFY_BTN_RESUME = 'VERIFY: return to P1 control';
+  var VERIFY_BTN_RESUME = 'VERIFY: return to policy control';
 
   var ws = null;
   var pc = null;
@@ -584,19 +584,25 @@
         simulatedProposal = null;
         handoff.setPolicyMode(decision.mode, 'real');
       }
+      if (AVC.decisionLog && AVC.decisionLog.recordDecision) {
+        AVC.decisionLog.recordDecision(decision, policyStats, statsSource, simulatorMetadata);
+      }
       var handoffState = handoff.getState();
       policyView.textContent = 'Policy: ' + decision.policy + '\n' +
         'Policy send-mode proposal: ' + decision.mode + '\n' +
         'Applied send mode: ' + policyStats.sendMode + '\n' +
         'Input source: ' + statsSource + '\n' +
-        'Thresholds: ' + JSON.stringify(decision.params) + '\n' +
+        'Parameters: ' + JSON.stringify(decision.params) + '\n' +
+        'Reason: ' + decision.reason + '\n' +
+        'Adaptive state: ' + JSON.stringify(decision.diagnostics) + '\n' +
         'Handoff desired/applied: ' + handoffState.desiredMode + '/' + handoffState.appliedMode +
         (handoffState.pending ? ' (pending)' : '') +
         (handoffState.error ? '\nHandoff failure: ' + handoffState.error : '') +
         (simulatedProposal ? '\nSimulated proposal (dry-run): ' + simulatedProposal : '');
       if (decision.changed) {
         var message = 'Policy decision: ' + decision.from + ' -> ' + decision.mode +
-          ' (' + statsSource + (statsSource === 'simulated' ? '; dry-run' : '; handoff requested') + ')';
+          ' (' + statsSource + (statsSource === 'simulated' ? '; dry-run' : '; handoff requested') +
+          '; ' + decision.reason + ')';
         log(message);
         if (AVC.monitor) AVC.monitor.note(message);
         if (AVC.decisionLog) {
@@ -665,7 +671,7 @@
     if (!state.connected) { log('VERIFY: no active media sender'); return; }
     if (state.overrideMode) {
       handoff.clearManualOverride();
-      log('VERIFY: returned control to the current P1 policy proposal');
+      log('VERIFY: returned control to the current policy proposal');
     } else {
       handoff.setManualOverride('ASYNC');
       log('VERIFY: temporarily detached live sending through the handoff controller');

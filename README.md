@@ -18,14 +18,14 @@ The central research contribution is the implementation and comparison of plugga
 | WebRTC network monitor | Implemented; samples `getStats()` once per second and emits `networkStats v1` |
 | Monitor verification tools | Implemented; shows raw RTCP measurements, freshness/cadence information, and a downloadable/copyable verification report |
 | Manual send-track check | Implemented as a development control using `replaceTrack(null)` and restoring the microphone track |
-| Decision engine | Implemented; selects a policy, keeps up to 60 prior samples, validates each proposed mode, and logs transitions |
+| Decision engine and decision log | Implemented; selects a policy, keeps up to 60 prior samples, validates proposals, and records per-sample inputs, decisions, reasons, and policy parameters |
 | P1 threshold policy | Complete; threshold decisions use 3 consecutive degraded samples for ASYNC and 5 recovered samples for LIVE, with separate recovery thresholds |
 | P1 automatic live/async handoff | Complete; the real-measurement LIVE → ASYNC → LIVE media handoff was demonstrated under controlled WebRTC impairment on 2026-11-17 |
 | Mode controller and peer announcements | Implemented; applied mode is announced after successful local media-track changes; simulated policy proposals remain dry-run |
 | Manual async voice recording and transfer | User passed desktop–desktop and bidirectional desktop–Android scenarios, stable IDs/deduplication, delayed ACK/retries, and receiver disconnection. A 2026-11-16 run with DevTools loss/latency profiles delivered successfully, but whether those profiles impaired the WebSocket transfer path is unverified. |
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
-| P2 DAM-style adaptive policy | Next implementation milestone; separate module behind the unchanged policy interface |
+| P2 DAM-style adaptive policy | Implemented as a separate module; adaptive RTT/loss boundaries and noise-sensitive persistence; automated tests pass, real-browser P2 validation remains |
 | Persistent store and automatic async delivery | Not implemented; current manual transfer relays one selected chunk at a time and does not save it on the server |
 | Unified conversation thread and delivery state | Not implemented yet |
 | Controlled network degradation testing | WebRTC shaped observations exist; manual transfer under DevTools 10% loss and 200 ms profiles succeeded, but profile effect on the WebSocket transfer path is unverified; controlled transfer impairment testing remains pending |
@@ -35,12 +35,12 @@ P1 applies its real-source proposals to the local outgoing WebRTC audio track. S
 
 ## Planned system
 
-1. Implement P2, the DAM-style adaptive hysteresis policy, behind the existing policy contract and verify it without changing P1 behavior.
+1. Validate P2's real-media handoff in a browser using measured WebRTC degradation and recovery.
 2. Implement the trend-based P3 policy if schedule allows.
 3. Compare implemented policies under identical repeatable degradation profiles, measuring unnecessary switching, transition latency, delivery delay, and continuity.
 4. Consider P4 only if schedule allows enough real traces to retune its thresholds credibly.
 
-The P1 end-to-end handoff milestone is complete. The next implementation step is P2; policy comparison follows once the additional policy variants are ready.
+The P1 end-to-end handoff milestone is complete. P2 is implemented and has automated policy tests; its real-browser handoff validation is the next step before policy comparison.
 
 ## Repository layout
 
@@ -61,7 +61,7 @@ Adaptive-Voice-Continuity-Platform/
       decision-log.js  Downloadable session and policy-transition JSON
       policies/
         p1-naive.js     Threshold policy with persistence and hysteresis
-        p2-dam.js       Planned DAM-style adaptive hysteresis policy
+        p2-dam.js       DAM-style adaptive hysteresis policy
     server/
       server.js        Static HTTP server, signaling relay, and transient voice-chunk relay
     docs/
@@ -91,6 +91,8 @@ cloudflared tunnel --url http://localhost:3000
 
 Open the printed HTTPS URL on the phone and join the same room. The tunnel carries the web page and signaling; WebRTC audio travels directly between peers. The current setup has STUN but no TURN relay, so some NATs or networks may prevent the live media path from connecting.
 
+Select a policy with the `policy` query parameter, for example `?policy=p2-dam`; P1 remains the default. P2 parameters are configurable through `AVC.policies['p2-dam'].configure({...})` in the page's developer console. Simulated samples remain dry-run and are tagged as such in the downloadable decision log.
+
 ## Current limitations
 
 - The live media path has been verified on the same Wi-Fi, not across mobile data or a broad range of networks.
@@ -113,6 +115,7 @@ Open the printed HTTPS URL on the phone and join the same room. The tunnel carri
 - [Phase 1 handoff](voice-continuity/docs/phase1-handoff.txt) — baseline implementation, test record, run instructions, and known constraints.
 - [Phase 2a design](voice-continuity/docs/phase2a-design.txt) — architecture and early design decisions.
 - [Phase 2a addendum](voice-continuity/docs/phase2a-addendum.txt) — later decisions and corrections that take precedence where notes differ.
+- The Phase 2a addendum now documents P2's DAM-style adaptive hysteresis, its implementation parameters, automated test coverage, and real-browser validation procedure.
 - [Phase 2a verification record — 2026-11-13](voice-continuity/docs/phase2a-verification-2026-11-13.txt) — desktop and phone probe pause/resume observations plus the replayable P1 simulator result.
 - [Controlled degradation test plan](voice-continuity/docs/phase2a-controlled-degradation-plan.txt) — repeatable Chrome DevTools packet-loss and delay profiles for one shaped desktop peer.
 - [Phase 2a shaped test and hysteresis record — 2026-11-14](voice-continuity/docs/phase2a-shaped-test-2026-11-14.txt) — phone–desktop impairment observations and revised P1 persistence/recovery policy.

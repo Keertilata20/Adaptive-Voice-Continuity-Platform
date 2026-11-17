@@ -67,3 +67,84 @@ Where this file and the design note disagree, THIS FILE WINS.
   - Run laptop and phone with the page visible (background throttling).
   - Evaluation data must never mix simulated and real sources.
   - Do not claim the switching mechanism is novel.
+
+7. P2 DAM-STYLE ADAPTIVE HYSTERESIS (IMPLEMENTED)
+  P2 is registered as policies['p2-dam'] and uses the same contract as P1:
+    getMode(networkStats, history) -> 'LIVE' | 'ASYNC'
+  The engine supplies frozen networkStats v1 samples and up to 60 prior
+  samples, oldest first and excluding the current sample. P2 is a separate
+  module; it does not change P1 or the handoff/transfer implementation.
+
+  P2 requires consecutive degraded or recovered readings, following the
+  DAM-style N-bad / N-good approach in the synopsis. Defaults are 3 bad
+  samples to enter ASYNC and 5 good samples to return to LIVE. Severe
+  degradation requires 2 consecutive samples. When current probe jitter or
+  recent RTT median absolute deviation indicates a noisy path, P2 lengthens
+  persistence to 5 bad and 8 good samples. It never changes modes on a
+  single severe sample.
+
+  The default deterioration boundaries are 5% loss or 300 ms RTT; recovery
+  boundaries are below 2% loss and 200 ms RTT. P2 derives bounded adaptive
+  boundaries from recent healthy LIVE samples: median plus a configurable
+  margin and a multiple of median absolute deviation. A minimum hysteresis
+  gap keeps recovery boundaries below deterioration boundaries. If the
+  recent baseline is insufficient, P2 uses the configured defaults. Loss
+  and RTT parameters, margins, caps, persistence counts, baseline length,
+  noise limits, and stale-probe limit are exposed through
+  AVC.policies['p2-dam'].configure({...}) and included in the decision log.
+
+  P2 prefers probe measurements while the probe is open. A stale probe does
+  not contribute stale RTT; only its timeout-loss estimate may be used. If
+  the probe is closed, P2 accepts fresh RTCP only. Missing or stale input
+  preserves the current mode and clears persistence streaks. Measurements
+  are one-direction policy inputs; the policy does not inspect inbound
+  audio to decide the local outgoing mode.
+
+  The engine still returns only LIVE or ASYNC as the policy result. Its
+  decision object also carries optional diagnostics (reason, measurements,
+  adaptive boundaries, baseline summary, and persistence state). The
+  downloadable log records each input/decision plus explicit switch events.
+  It retains the latest 3,600 events and reports older events dropped,
+  keeping long sessions from growing the page's decision-log memory without
+  bound.
+  Only real-source decisions reach handoff.setPolicyMode(); simulated
+  decisions remain dry-run. Applied mode and peer announcements continue
+  to update only after a successful replaceTrack operation.
+
+  Automated tests cover P1's unchanged 3/5 persistence, P2 normal operation,
+  deterioration, noisy readings, recovery, stale/unavailable readings,
+  repeated cycles, parameter validation, and P1/P2 engine reset isolation.
+  These tests validate policy logic, not browser media or real network
+  behavior. P2 still requires the controlled browser experiment below.
+
+P2 REAL-BROWSER VALIDATION PROCEDURE
+  1. Open two visible Brave windows at the same local app URL, each with
+     ?policy=p2-dam, and join a fresh room. Set both input selectors to
+     Real WebRTC measurements. Keep the call unshaped for at least 30 s so
+     P2 records a healthy baseline; confirm both directions remain LIVE.
+  2. Inspect each selected candidate pair and record the active UDP port(s).
+     Apply Clumsy 0.3 with the previously effective 200 ms outbound UDP
+     latency and a narrow filter targeting only those call ports. Keep
+     Room 1 / phone demonstration traffic out of this test. Do not restart
+     the call after enabling impairment, so the healthy baseline remains
+     available to P2.
+  3. Keep both pages visible until the policy decision logs show real-source
+     degradation inputs, the P2 reason/persistence count, desired/applied
+     ASYNC, and a successful handoff. Confirm local outgoing RTP packets
+     stop increasing while the peer continues to receive manual signaling.
+  4. Stop Clumsy and leave the call connected. Wait for fresh low probe
+     readings and sustained recovery; confirm P2 reports its recovery
+     persistence and desired/applied LIVE, then verify outgoing RTP and
+     audio resume.
+  5. Download decision logs from both peers. Confirm events identify
+     p2-dam, use statsSource real, include per-tick networkStats and
+     adaptive diagnostics, and show LIVE -> ASYNC -> LIVE with applied
+     transitions. Retain the candidate pair, ports, exact Clumsy filter,
+     browser versions, phase times, and any failure output with the logs.
+
+  This experiment demonstrates a P2 handoff only if the captured real
+  measurements cross the logged P2 boundaries and the applied media state
+  follows them. A simulator replay can test policy logic but is not evidence
+  of real automatic P2 handoff. The 200 ms setting is a configured
+  impairment; report measured probe/RTCP effects and do not claim every
+  packet received exactly that additional delay.
