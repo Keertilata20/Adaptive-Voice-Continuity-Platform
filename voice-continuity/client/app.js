@@ -34,6 +34,13 @@
   var downloadTransferLogBtn = document.getElementById('downloadTransferLogBtn');
   var transferPhase = document.getElementById('transferPhase');
   var markTransferPhaseBtn = document.getElementById('markTransferPhaseBtn');
+  var experimentRunIdInput = document.getElementById('experimentRunId');
+  var generateRunIdBtn = document.getElementById('generateRunIdBtn');
+  var applyRunIdBtn = document.getElementById('applyRunIdBtn');
+  var experimentRunStatus = document.getElementById('experimentRunStatus');
+  var markImpairmentStartBtn = document.getElementById('markImpairmentStartBtn');
+  var markRecoveryStartBtn = document.getElementById('markRecoveryStartBtn');
+  var experimentMarkerStatus = document.getElementById('experimentMarkerStatus');
 
   var VERIFY_BTN_STOP = 'VERIFY: stop sending (replaceTrack(null))';
   var VERIFY_BTN_RESUME = 'VERIFY: return to policy control';
@@ -96,9 +103,72 @@
         lastPeerMode === state.appliedMode;
     }
     updateRecordingControls();
+    updateExperimentControls(state);
     if (verifyBtn) {
       verifyBtn.textContent = state.overrideMode ? VERIFY_BTN_RESUME : VERIFY_BTN_STOP;
       verifyBtn.disabled = !state.connected || !pc || pc.connectionState !== 'connected' || state.pending;
+    }
+  }
+
+  function updateExperimentControls(state) {
+    var summary = AVC.decisionLog && AVC.decisionLog.getSummary();
+    var activeRunId = summary && summary.session && summary.session.runId;
+    var runLocked = !!(localStream || ws || pc);
+    var connected = state ? state.connected : !!(pc && pc.connectionState === 'connected');
+    generateRunIdBtn.disabled = runLocked;
+    applyRunIdBtn.disabled = runLocked;
+    experimentRunIdInput.disabled = runLocked;
+    markImpairmentStartBtn.disabled = !connected || !activeRunId;
+    markRecoveryStartBtn.disabled = !connected || !activeRunId;
+    if (runLocked && activeRunId) {
+      experimentRunStatus.textContent = 'Active decision-log run ID: ' + activeRunId +
+        '. Export both peers before starting another decision-log session.';
+    } else if (experimentRunIdInput.value.trim()) {
+      experimentRunStatus.textContent = 'Run ID for next call: ' + experimentRunIdInput.value.trim() +
+        '. Set the same value on the other peer before joining.';
+    } else {
+      experimentRunStatus.textContent = 'Set the same run ID on both peers before joining.';
+    }
+    if (!activeRunId) {
+      experimentMarkerStatus.textContent = 'Markers require an active decision-log session with a run ID.';
+    } else if (!connected) {
+      experimentMarkerStatus.textContent = 'Active run ' + activeRunId +
+        '. Join the peer before recording impairment or recovery markers.';
+    }
+  }
+
+  function generateExperimentRunId() {
+    var randomId = window.crypto && typeof window.crypto.randomUUID === 'function' ?
+      window.crypto.randomUUID() : Date.now().toString(36) + '-' +
+        Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+    var runId = 'avc-run-' + randomId;
+    experimentRunIdInput.value = runId;
+    applyExperimentRunId();
+  }
+
+  function applyExperimentRunId() {
+    var runId = experimentRunIdInput.value.trim();
+    if (!runId || !AVC.decisionLog || !AVC.decisionLog.setRunId(runId)) {
+      experimentRunStatus.textContent = 'Run ID must be 1–80 characters using letters, numbers, dot, underscore, or hyphen.';
+      return;
+    }
+    updateExperimentControls();
+  }
+
+  function recordExperimentMarker(phase) {
+    var summary = AVC.decisionLog && AVC.decisionLog.getSummary();
+    var activeRunId = summary && summary.session && summary.session.runId;
+    if (!activeRunId || !pc || pc.connectionState !== 'connected') return;
+    var statsSource = AVC.simulator ? AVC.simulator.getSource() : 'real';
+    var event = AVC.decisionLog.recordInputEvent('experiment-marker', {
+      phase: phase,
+      runId: activeRunId,
+      statsSource: statsSource
+    });
+    if (event) {
+      experimentMarkerStatus.textContent = 'Recorded ' + phase + ' for run ' + activeRunId +
+        ' at ' + event.iso + ' (input source: ' + statsSource + '). Record the same marker manually on the other peer.';
+      log('Experiment marker recorded: ' + phase + ' (' + activeRunId + ', ' + event.iso + ')');
     }
   }
 
@@ -652,6 +722,7 @@
             statsSource: AVC.simulator ? AVC.simulator.getSource() : 'real',
             simulator: AVC.simulator ? AVC.simulator.getMetadata() : {}
           });
+          updateExperimentControls();
         }
       }
       log('Monitor started (1 s ticks, measurement only)');
@@ -1064,10 +1135,12 @@
       joinBtn.disabled = false;
       return;
     }
+    updateExperimentControls();
     log('Microphone ready');
 
     var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
     ws = new WebSocket(scheme + location.host);
+    updateExperimentControls();
 
     ws.onopen = function () {
       log('Signaling connected (' + scheme + location.host + ')');
@@ -1102,6 +1175,7 @@
     }
     joinBtn.disabled = false;
     hangupBtn.disabled = true;
+    updateExperimentControls();
   }
 
   function hangup() {
@@ -1135,10 +1209,19 @@
     recordTransferEvent('manual-phase-marker', { phase: phase });
     log('Transfer test marker: ' + phase);
   });
+  generateRunIdBtn.addEventListener('click', generateExperimentRunId);
+  applyRunIdBtn.addEventListener('click', applyExperimentRunId);
+  markImpairmentStartBtn.addEventListener('click', function () {
+    recordExperimentMarker('impairment-start');
+  });
+  markRecoveryStartBtn.addEventListener('click', function () {
+    recordExperimentMarker('recovery-start');
+  });
   reportBtn.addEventListener('click', buildReport);
   downloadLogBtn.addEventListener('click', function () {
     if (AVC.decisionLog && AVC.decisionLog.download()) log('Decision log downloaded');
     else log('Decision log is available after a call starts');
   });
   if (AVC.simulator) AVC.simulator.start(handleSimulatorEvent);
+  updateExperimentControls();
 })();

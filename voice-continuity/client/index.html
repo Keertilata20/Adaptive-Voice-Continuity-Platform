@@ -89,6 +89,19 @@
     <p id="simulatorState">Policy input: live WebRTC measurements</p>
   </div>
 
+  <div class="dev" id="experimentControls">
+    <strong>Controlled comparison run</strong><br>
+    <small>Generate an ID on one peer and copy the exact ID to the other peer before joining. Each browser records its own markers and exports; nothing is shared automatically.</small><br>
+    <label for="experimentRunId">Run ID:</label>
+    <input id="experimentRunId" type="text" maxlength="80" autocomplete="off" placeholder="Generate or paste shared run ID">
+    <button id="generateRunIdBtn">Generate run ID</button>
+    <button id="applyRunIdBtn">Use for next call</button>
+    <p id="experimentRunStatus" aria-live="polite">Set the same run ID on both peers before joining.</p>
+    <button id="markImpairmentStartBtn" disabled>Mark impairment start</button>
+    <button id="markRecoveryStartBtn" disabled>Mark recovery start</button>
+    <p id="experimentMarkerStatus" aria-live="polite">Markers require an active decision-log session with a run ID.</p>
+  </div>
+
   <h2>Debug (not part of the contract)</h2>
   <pre id="debugView">-</pre>
 

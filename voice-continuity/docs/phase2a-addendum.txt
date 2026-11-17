@@ -118,7 +118,7 @@ Where this file and the design note disagree, THIS FILE WINS.
   behavior. A real-browser P2 run is recorded in section 8; further repeats
   and comparison against P1 remain necessary.
 
-9. P3 TREND-BASED ADAPTIVE POLICY (IMPLEMENTED; BROWSER VALIDATION PENDING)
+9. P3 TREND-BASED ADAPTIVE POLICY (IMPLEMENTED; BROWSER RUN RECORDED; COMPARISON PENDING)
   P3 is registered as policies['p3-trend'] and uses the unchanged contract:
     getMode(networkStats, history) -> 'LIVE' | 'ASYNC'
   It is independent of P1/P2 policy state and uses the shared networkStats v1
@@ -497,3 +497,87 @@ P2 REAL-BROWSER VALIDATION PROCEDURE
     matched P1/P2/P3 trials under the same documented impairment, compare
     their decision stability and transition timing, and retain both peers'
     separate exports before making comparative claims.
+
+11. CONTROLLED P1/P2/P3 COMPARISON PROTOCOL
+  PURPOSE AND RUN COUNT
+    Run three trials for each policy (nine runs total). Use both peers with
+    the same selected policy in a given run. Keep the same two-peer browser
+    setup and test environment throughout. Use real WebRTC measurements;
+    simulated input, VERIFY overrides, and manual mode changes are not
+    evidence for this comparison.
+
+  RUN IDENTIFICATION AND SETUP
+    Before joining, generate a unique run ID in one peer's experiment
+    controls and copy/paste that exact ID into the other peer's controls.
+    Apply it on both peers and confirm the displayed values match. The ID is
+    not shared by signaling or browser storage: each peer records it locally
+    in its own decision-log session and in each exported event. The two
+    peers' manual marker clicks are independent timestamps; record each
+    peer's displayed timestamp and do not treat the clicks as clock-synced.
+
+    For every run, select the same policy on both peers and use a fresh room
+    and fresh call. Inspect and record the selected ICE candidate pair and
+    its UDP ports. Configure the impairment utility's outbound UDP filter
+    for that run's selected ports. Use 200 ms configured outbound UDP
+    latency and 0% intentional packet loss. Do not claim the configured
+    delay was experienced by every packet. Export both decision logs before
+    starting another decision-log session; a new call replaces the prior
+    in-memory decision-log session in that browser.
+
+  PHASE PROCEDURE
+    1. Join the room, verify bidirectional audio and LIVE applied state on
+       both peers, and collect a healthy baseline for 60 seconds.
+    2. Start the configured impairment. Manually press "Mark impairment
+       start" on both peers as close together as practical. Verify each UI
+       shows the marker and run ID. Observe for 120 seconds without manually
+       changing modes or using VERIFY.
+    3. Stop the impairment. Manually press "Mark recovery start" on both
+       peers and verify each UI shows it. Observe recovery for 60 seconds.
+    4. Download the decision-log JSON independently from each peer. Confirm
+       both files contain the same run ID, policy, real input source, and
+       the two marker events. Keep both files with a run manifest recording
+       policy, trial number, room, browser/peer labels, candidate pair and
+       ports, impairment filter/settings, and each marker timestamp.
+
+  METRICS AND CALCULATION
+    - Network conditions: for each peer and phase, report median and p95 of
+      probe RTT (use rttMedianMs), forward probe loss, and probe jitter from
+      decision-event stats. Report RTCP RTT, fractionLost, and jitter
+      separately and only when RTCP is fresh; do not combine stale RTCP and
+      probe measurements or mix loss directions. State sample counts and
+      unavailable/stale intervals.
+    - Degradation response: impairment-start marker t to the first `switch`
+      event with `to: ASYNC` (the policy's changed proposal); report this
+      separately from impairment-start to the matching handoff-applied t.
+    - Recovery time: recovery-start marker t to the first `switch` event
+      with `to: LIVE`, and separately to successful LIVE handoff-applied.
+    - Handoff application latency: handoff-transition-pending t to matching
+      handoff-applied t for each transition. Match using mode/reason and
+      event order; report missing or failed applications explicitly.
+    - Switching frequency: count successful applied mode transitions per
+      observed phase minute, with phase durations stated. Time in mode is
+      estimated from successive handoff-applied timestamps, bounded by the
+      observation start/end; identify the mode at each boundary and report
+      any unknown interval rather than assigning it to a mode.
+    - Audio continuity: record audibility, interruptions, and restoration
+      as separate human observations with timestamps. Decision-log JSON
+      does not directly measure perceived audio quality.
+
+  P1 DESCRIPTION AND SYNOPSIS DISCREPANCY
+    The implemented P1 is a fixed-threshold policy with persistence and
+    hysteresis: it requires three consecutive readings at loss >= 5% or RTT
+    >= 300 ms to switch LIVE -> ASYNC, and five consecutive readings below
+    loss 2% and RTT 200 ms to switch ASYNC -> LIVE. This differs from the
+    project synopsis, Section 6.4, Table 2, which describes instantaneous
+    fixed-threshold decisions on a single sample with no persistence or
+    hysteresis. Do not label the implemented P1 as instantaneous in
+    comparative reports; preserve this difference when interpreting
+    response times.
+
+  COMPARISON LIMITS
+    Repeat all three trials per policy with the same setup and defaults.
+    Retain peer-specific results; the peers can have different measurements
+    and marker clock times. These runs compare the tested setup only and do
+    not establish broad network robustness or that configured latency was
+    applied identically to every packet. Packet loss is intentionally zero
+    and is not being evaluated in this protocol.

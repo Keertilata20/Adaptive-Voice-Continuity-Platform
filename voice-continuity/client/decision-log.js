@@ -8,6 +8,7 @@
   var events = [];
   var sources = [];
   var eventsDropped = 0;
+  var configuredRunId = '';
 
   function now() { return Date.now(); }
   function iso(t) { return new Date(t).toISOString(); }
@@ -25,6 +26,7 @@
   }
 
   function appendEvent(event) {
+    if (session && session.runId) event.runId = session.runId;
     events.push(event);
     if (events.length > EVENT_LIMIT) {
       events.shift();
@@ -36,6 +38,7 @@
     var t = now();
     session = {
       id: 'avc-' + t + '-' + Math.random().toString(36).slice(2, 8),
+      runId: configuredRunId || null,
       startedAt: t,
       userAgent: navigator.userAgent,
       policy: info.policy,
@@ -95,10 +98,19 @@
   }
 
   function recordInputEvent(type, details) {
-    if (!session) return;
+    if (!session) return null;
     var t = now();
     if (details && details.statsSource) addSource(details.statsSource);
-    appendEvent(Object.assign({ type: type, t: t, iso: iso(t) }, clone(details || {})));
+    var event = Object.assign({ type: type, t: t, iso: iso(t) }, clone(details || {}));
+    appendEvent(event);
+    return event;
+  }
+
+  function setRunId(runId) {
+    var value = String(runId || '').trim();
+    if (value && (value.length > 80 || !/^[A-Za-z0-9._-]+$/.test(value))) return false;
+    configuredRunId = value;
+    return true;
   }
 
   function download() {
@@ -128,6 +140,7 @@
     recordTransition: recordTransition,
     recordDecision: recordDecision,
     recordInputEvent: recordInputEvent,
+    setRunId: setRunId,
     download: download,
     getSummary: getSummary
   };

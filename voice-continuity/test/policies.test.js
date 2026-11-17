@@ -277,3 +277,46 @@ test('real P2 proposals reach handoff, which reports applied state only after re
   assert.equal(failed.getState().appliedMode, 'LIVE');
   assert.equal(failed.getState().error, 'replace failed');
 });
+
+test('decision-log exports preserve a shared run ID and timestamped manual markers', () => {
+  let capturedBlob;
+  const context = {
+    AVC: {},
+    navigator: { userAgent: 'test-browser' },
+    Blob: class BlobMock { constructor(parts) { this.parts = parts; } },
+    URL: { createObjectURL: function (blob) { capturedBlob = blob; return 'blob:test'; },
+      revokeObjectURL: function () {} },
+    document: {
+      body: { appendChild: function () {} },
+      createElement: function () { return { click: function () {}, remove: function () {} }; }
+    },
+    setTimeout: function () {}
+  };
+  context.window = context;
+  vm.runInNewContext(fs.readFileSync(path.join(clientDir, 'decision-log.js'), 'utf8'), context,
+    { filename: 'decision-log.js' });
+
+  const log = context.AVC.decisionLog;
+  assert.equal(log.setRunId('p3-run-01'), true);
+  assert.equal(log.setRunId('invalid run id'), false);
+  log.start({ policy: 'P3', statsSource: 'real' });
+  const marker = log.recordInputEvent('experiment-marker', {
+    phase: 'impairment-start', runId: 'wrong-id', statsSource: 'real'
+  });
+  assert.equal(marker.runId, 'p3-run-01');
+  assert.equal(marker.t > 0, true);
+  assert.equal(marker.iso, new Date(marker.t).toISOString());
+  assert.equal(log.download(), true);
+
+  const exported = JSON.parse(capturedBlob.parts[0]);
+  assert.equal(exported.session.runId, 'p3-run-01');
+  assert.equal(exported.events.length, 1);
+  assert.deepEqual(exported.events[0], {
+    type: 'experiment-marker',
+    t: marker.t,
+    iso: marker.iso,
+    phase: 'impairment-start',
+    runId: 'p3-run-01',
+    statsSource: 'real'
+  });
+});
