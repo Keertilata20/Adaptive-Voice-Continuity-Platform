@@ -31,6 +31,15 @@
     var seq = 0;
     var previousStopRequestedAt = null;
     var recordingId = null;
+    var stopCallbacks = [];
+
+    function finishStopCallbacks() {
+      var callbacks = stopCallbacks;
+      stopCallbacks = [];
+      callbacks.forEach(function (callback) {
+        try { callback(); } catch (err) { emit('error', { message: err.message || String(err) }); }
+      });
+    }
 
     function emit(type, details) {
       onEvent({ type: type, details: details || {} });
@@ -83,6 +92,7 @@
           recorder = null;
           stopping = false;
           if (!failed) emit('stopped', { chunks: seq });
+          finishStopCallbacks();
         }
       };
       try {
@@ -125,8 +135,13 @@
         startChunk();
         return active;
       },
-      stop: function () {
-        if (!active || stopping) return false;
+      stop: function (onStopped) {
+        if (typeof onStopped === 'function') stopCallbacks.push(onStopped);
+        if (!active && !stopping) {
+          finishStopCallbacks();
+          return false;
+        }
+        if (stopping) return true;
         active = false;
         stopping = true;
         clearTimeout(timer);
@@ -138,6 +153,7 @@
           recorder = null;
           stopping = false;
           emit('stopped', { chunks: seq });
+          finishStopCallbacks();
         }
         return true;
       },

@@ -268,3 +268,59 @@ for the freshly restarted server and refreshed browser sessions used in this
 test. It does not change the earlier test observations, and it provides no
 evidence that packet-loss or latency impairment affected the WebSocket path;
 those impairment results remain **unverified**.
+
+Controlled WebSocket Latency Validation – 2026-11-16
+----------------------------------------------------
+
+TEST SETUP
+----------
+- Desktop Chrome was the sender and Android Chrome was the receiver. Both
+  peers joined the same room.
+- Chrome DevTools custom profile `delay500` was selected with 500 ms latency,
+  10 Mbit/s upload, 10 Mbit/s download, and 0% packet loss.
+- The call was restarted while the profile was selected.
+- Five fresh chunks were sent after the `impairment-start` phase marker was
+  recorded on both peers.
+
+RESULTS
+-------
+- All five chunks were acknowledged by the sender and decoded by the Android
+  receiver. Each transfer used attempt 1; no retries or timeouts occurred.
+- Each chunk was approximately 48,596 bytes.
+- Desktop diagnostic attempt-to-ACK timings were 363, 349, 333, 342, and
+  311 ms. The median was 342 ms.
+- In Chrome DevTools Network → WS → Messages, chunk 1 showed:
+  - Outgoing `voice-chunk`: 01:58:45.264.
+  - Incoming `voice-forwarded`: 01:58:45.323 (59 ms after the chunk send).
+  - Incoming `voice-ack`: 01:58:45.629 (365 ms after the chunk send).
+- Chunk 2 showed approximately 71 ms from `voice-chunk` to `voice-forwarded`
+  and 351 ms from `voice-chunk` to `voice-ack`.
+- The WebSocket handshake was confirmed with status 101 at
+  `ws://localhost:3000/`.
+
+INTERPRETATION AND LIMITATIONS
+------------------------------
+Manual chunk transfer and ACK handling succeeded while the `delay500` profile
+was selected. The application-level median of 342 ms is higher than the earlier
+baseline median of 282 ms, but that difference alone does not establish that
+the selected profile caused the increase. The WebSocket Timing tab showed the
+persistent connection duration, not individual message latency; the message
+times above came from the Messages tab.
+
+Although the call was restarted while the profile was selected, this test did
+not conclusively establish whether the existing WebSocket connection was
+recreated under the profile or whether Chrome applied the configured latency
+to this particular connection. Therefore, WebSocket latency impairment
+effectiveness remains **INCONCLUSIVE**. Do not interpret this as evidence that
+500 ms latency was successfully imposed. Throughput limitation testing was
+not completed. Packet-loss testing remains **UNVERIFIED**; this run does not
+claim successful packet-loss impairment.
+
+PHASE 2b STATUS
+---------------
+Previous tests have validated manual chunk transfer, receiver decoding, ACK
+handling, duplicate suppression, retry and late-ACK recovery,
+disconnected-recipient detection, and manual resend recovery. The controlled
+WebSocket impairment investigation is **INCONCLUSIVE** and deferred; it does
+not block further implementation. Throughput limitation and packet-loss
+effectiveness remain unverified.

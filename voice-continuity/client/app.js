@@ -802,7 +802,9 @@
 
   // ---------- Peer connection ----------
 
-  function closePeer() {
+  function closePeer(onRecorderFinalized) {
+    var recorderWasActive = asyncRecorder && asyncRecorder.isRecording();
+    if (recorderWasActive || recorderStopping) recorderStopping = true;
     clearTimeout(iceStallTimer);
     clearTimeout(audioCheckTimer);
     handoff.invalidate();
@@ -826,9 +828,12 @@
     pendingCandidates = [];
     candCount = { local: {}, remote: {} };
     audioSender = null;
+    if (AVC.modes) AVC.modes.reset();
     verifyBtn.disabled = true;
     verifyBtn.textContent = VERIFY_BTN_STOP;
     updateRecordingControls();
+    if (asyncRecorder) asyncRecorder.stop(onRecorderFinalized);
+    else if (onRecorderFinalized) onRecorderFinalized();
   }
 
   function createPeer(isOfferer) {
@@ -1015,12 +1020,7 @@
       case 'peer-left':
         recordTransferEvent('peer-left', {});
         log('Peer left');
-        if (asyncRecorder && asyncRecorder.isRecording()) {
-          recorderStopping = true;
-          asyncRecorder.stop();
-        }
         closePeer();
-        if (AVC.modes) AVC.modes.reset();
         updateRecordingControls();
         setStatus('Peer left. Waiting for the other peer...');
         break;
@@ -1082,16 +1082,11 @@
   }
 
   function cleanup() {
-    closePeer();
-    if (asyncRecorder && asyncRecorder.isRecording()) {
-      recorderStopping = true;
-      asyncRecorder.stop();
-    }
-    if (AVC.modes) AVC.modes.reset();
-    if (localStream) {
-      localStream.getTracks().forEach(function (t) { t.stop(); });
-      localStream = null;
-    }
+    var streamToStop = localStream;
+    localStream = null;
+    closePeer(function () {
+      if (streamToStop) streamToStop.getTracks().forEach(function (track) { track.stop(); });
+    });
     updateRecordingControls();
     if (ws) {
       var old = ws;

@@ -96,3 +96,66 @@ Begin the asynchronous voice path with short, self-contained audio chunks.
 First verify MediaRecorder support and chunk playback locally, then add
 server upload, retry, retrieval, and peer delivery. Keep this separate from
 automatic mode switching until the transfer path is demonstrated end to end.
+
+
+Controlled WebRTC Impairment and Automatic P1 Handoff Validation – 2026-11-17
+-------------------------------------------------------------------------------
+Application: Adaptive Voice Continuity Platform
+Test room: Room 2
+Browser setup: two Brave browser sessions on the same Windows laptop.
+Network impairment utility: Clumsy 0.3.
+Configured impairment: 200 ms outbound UDP latency.
+Filter used:
+  udp and outbound and (udp.SrcPort == 51075 or udp.DstPort == 51075 or udp.SrcPort == 51173 or udp.DstPort == 51173)
+Selected WebRTC candidate pair: host candidates over UDP; local port 51075,
+remote port 51173. The selected host addresses were IPv6.
+Policy input: real WebRTC measurements, not simulated policy input.
+
+The Chrome-phone Room 1 call was kept separate as the demonstration call;
+it was not part of the Room 2 impairment run.
+
+Degradation phase (Clumsy active):
+  - Probe RTT: approximately 407.8 ms; median probe RTT: approximately
+    412.6 ms.
+  - Probe jitter: approximately 12.15 ms.
+  - RTCP RTT: approximately 422.302 ms.
+  - ICE RTT: approximately 432 ms.
+  - Policy proposal: ASYNC; applied send mode: ASYNC.
+  - Handoff desired/applied state: ASYNC/ASYNC.
+
+Recovery phase (after Clumsy was stopped):
+  - Probe RTT: approximately 0.9–1.4 ms; median probe RTT: approximately
+    1.1 ms.
+  - RTCP RTT: approximately 1–1.19 ms.
+  - Reported packet loss: 0.
+  - Policy proposal: LIVE; applied send mode: LIVE.
+  - Handoff desired/applied state: LIVE/LIVE.
+
+Result: a successful observed automatic LIVE -> ASYNC -> LIVE transition
+using real WebRTC measurements. The mode reached ASYNC while the impairment
+was active and returned to LIVE after the utility was stopped and the
+measurements recovered. This is distinct from the earlier simulated
+degrade/recover dry-run (which did not apply media changes) and the manual
+VERIFY control test (which applies a temporary override rather than a
+policy-triggered transition).
+
+Limitations:
+  - Both peers were Brave sessions on one laptop, and the selected path was
+    host-to-host over IPv6.
+  - This demonstrates the observed policy and media-mode transitions; it
+    does not establish that every packet experienced exactly 200 ms of
+    additional delay.
+  - The filter targeted the recorded UDP ports. There is no independent
+    proof that all unrelated traffic, including the separate Room 1 call,
+    was unaffected.
+  - Packet loss was not deliberately tested in this experiment.
+  - These observations do not establish broader network robustness than
+    the tested setup.
+
+SEPARATE MANUAL VERIFY RESTORATION – ROOM 1
+------------------------------------------
+The Chrome-phone demonstration call in Room 1 was used separately to
+exercise the manual VERIFY override. Clearing the override restored P1
+policy control and the policy-desired send mode. This manual restoration
+check is not part of the Room 2 Clumsy experiment and does not contribute
+to its measurements or automatic-transition result.
