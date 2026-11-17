@@ -211,6 +211,7 @@ Where this file and the design note disagree, THIS FILE WINS.
     local decisions distinct. The configured 200 ms value is not proof that
     every packet experienced that delay; this is not a packet-loss test.
 
+
 P2 REAL-BROWSER VALIDATION PROCEDURE
   1. Open two visible Brave windows at the same local app URL, each with
      ?policy=p2-dam, and join a fresh room. Set both input selectors to
@@ -367,3 +368,132 @@ P2 REAL-BROWSER VALIDATION PROCEDURE
     P1 and P2 under identical impairment traces before making comparative
     performance claims. The observed LIVE -> ASYNC -> LIVE result is valid
     for this tested setup, not proof of broad network robustness.
+
+10. P3 REAL-BROWSER TREND-BASED HANDOFF EXPERIMENT – 17 NOVEMBER 2026
+  Evidence files (one independent peer export each):
+    avc-switches-2026-11-17T13-18-00-623Z.json
+    avc-switches-2026-11-17T13-18-21-399Z.json
+
+  EXPERIMENT SETUP AND EVIDENCE BOUNDARIES
+    The user reports a real-browser, two-peer experiment using Clumsy, and
+    reports starting impairment and later stopping it. Each JSON independently
+    identifies policy "P3 trend-based adaptive policy", statsSource "real",
+    statsSources ["real"], and the default P3 parameters. The exports contain
+    913 and 934 decision events respectively, with zero dropped events.
+
+    The sessions began at 2026-11-17 13:02:47.860Z and 13:02:47.830Z.
+    Both user-agent strings identify Windows 10 64-bit and Chrome 157; a
+    user-agent string does not establish the browser brand. The JSON does not
+    contain a room identifier, browser brand, Clumsy version or configuration,
+    candidate pair, UDP ports, or Clumsy phase markers. The current evidence
+    therefore does not independently verify the precise configured delay or
+    filter used in this run. No claim is made that every packet experienced
+    the configured delay.
+
+    The JSON proves each peer's own real-source decisions and local media
+    handoff events. The user's separate browser observations were that voice
+    became inaudible after starting Clumsy, both peers entered ASYNC, and
+    voice became audible after stopping Clumsy and both peers returned to
+    LIVE. Audibility and peer-to-peer listening experience are human
+    observations, not fields recorded by these decision logs.
+
+  PEER LABELS AND BASELINE
+    Peer A is the export ending 13-18-00-623Z (session
+    avc-1794920567860-nxdp8z); Peer B is the export ending 13-18-21-399Z
+    (session avc-1794920567830-8dqdkg). The files do not identify which
+    export belongs to a particular physical device/window.
+
+    Both logs report LIVE at startup. Their first samples have insufficient
+    history for a trend decision. Peer B's first sample also has a closed
+    probe and unavailable RTCP. In the pre-transition decision samples
+    ticks 10–380 (371 samples per peer), mode remained LIVE; probe median RTT
+    ranged 0.9–1.9 ms for Peer A and 0.8–1.8 ms for Peer B, probe loss was
+    zero, and jitter ranged 0.1–0.6 ms and 0.1–0.8 ms respectively. These
+    ranges describe the logged pre-transition samples, not a separately
+    marked or independently controlled baseline phase.
+
+  CHRONOLOGICAL TRANSITIONS
+    Both peers recorded the LIVE -> ASYNC switch at tick 391, with reason
+    "deterioration-trend-confirmed" and real probe measurements. At the
+    preceding tick 390, each recorded "deterioration-trend-confirming" with
+    streak 1 of 2; tick 391 confirmed the trend. The switch-event times were
+    13:09:17.864Z (Peer A) and 13:09:17.833Z (Peer B). Each transition sample
+    still reports sendMode LIVE because it is the policy input before the
+    media operation completed.
+
+    Both peers recorded ASYNC -> LIVE at tick 532, with reason
+    "recovery-trend-confirmed". The preceding ticks 530 and 531 recorded
+    recovery streaks 1 and 2 of the required 3. The switch-event times were
+    13:11:38.863Z (Peer A) and 13:11:38.833Z (Peer B). Each transition sample
+    still reports sendMode ASYNC before the successful local restoration.
+
+  PER-PEER MEASUREMENTS AND TREND EVIDENCE AT TRANSITIONS
+    At both transitions, P3 used a 9-sample window (current plus 8 prior),
+    required at least 6 valid samples and 5,000 ms elapsed, and applied a
+    centered 3-sample median smoother. Each transition used 9 valid samples,
+    7 smoothed samples, and an elapsed window of about 5.6–6.0 seconds. All
+    three metrics had available trend estimates; noise classification was
+    false and the active score limit was 1 in these transition records.
+
+    Degradation transition (tick 391):
+      Peer A — probe median RTT 412.4 ms (latest probe RTT 419.6 ms), forward
+      loss 0, jitter 7.25 ms; fresh RTCP RTT 407.761 ms, fraction lost 0,
+      RTCP jitter 9.958 ms, packetsLost 0; ICE RTT 426 ms. Slopes: RTT
+      +81.59 ms/s, loss 0/s, jitter +1.44 ms/s. Deterioration score 4.368
+      (limit 1), recovery score 0; noise=false.
+      Peer B — probe median RTT 412.4 ms (latest probe RTT 409.6 ms), forward
+      loss 0, jitter 6.35 ms; fresh RTCP RTT 431.137 ms, fraction lost 0,
+      RTCP jitter 10.812 ms, packetsLost 0; ICE RTT 410 ms. Slopes: RTT
+      +82.20 ms/s, loss 0/s, jitter +0.89 ms/s. Deterioration score 4.288
+      (limit 1), recovery score 0; noise=false.
+
+    Recovery transition (tick 532):
+      Peer A — probe median RTT 1.10 ms (latest probe RTT 2 ms), forward loss
+      0, jitter 0.20 ms; ICE RTT 1 ms. RTCP was stale (age 132,998 ms); its
+      recorded RTT 444.901 ms and jitter 9.895 ms are stale values and were
+      not the recovery signal. Slopes: RTT -82.60 ms/s, loss 0/s, jitter
+      -3.75 ms/s. Recovery score 4.880 (limit 1), deterioration score 0;
+      noise=false.
+      Peer B — probe median RTT 1.10 ms (latest probe RTT 1 ms), forward loss
+      0, jitter 0.30 ms; ICE RTT 1 ms. RTCP was stale (age 136,000 ms); its
+      recorded RTT 416.397 ms and jitter 10.333 ms are stale values and were
+      not the recovery signal. Slopes: RTT -82.60 ms/s, loss 0/s, jitter
+      -3.74 ms/s. Recovery score 4.878 (limit 1), deterioration score 0;
+      noise=false.
+
+    Loss slopes were zero and measured probe/RTCP loss at both transitions
+    was zero for both peers. These logs therefore support RTT-driven
+    deterioration and recovery for this run. Packet loss was not deliberately
+    tested. At recovery, stale RTCP values are reported above only to make
+    their staleness explicit; P3's diagnostics identify the fresh probe as
+    the measurement source.
+
+  HANDOFF APPLICATION
+    The exports contain two handoff-transition-pending, two handoff-applied,
+    and two handoff-transition-applied events per peer. No transition-failed
+    events were recorded. Pending-to-handoff-applied and pending-to-final
+    transition-applied times were:
+
+      Peer A: LIVE -> ASYNC 4 ms / 5 ms; ASYNC -> LIVE 3 ms / 5 ms.
+      Peer B: LIVE -> ASYNC 9 ms / 11 ms; ASYNC -> LIVE 8 ms / 10 ms.
+
+    Thus each export independently records both policy decisions and
+    successful application of both local media transitions. Together, the
+    files show both peers reaching the same mode sequence, with slightly
+    different metrics and handoff timings preserved above.
+
+  RESULT, LIMITATIONS, AND REMAINING VALIDATION
+    This experiment demonstrates a two-peer, real-measurement P3
+    LIVE -> ASYNC -> LIVE handoff associated with an RTT deterioration and
+    subsequent RTT recovery. The user-observed loss and restoration of
+    audibility are consistent with the recorded transitions but are not
+    machine-measured by the exports.
+
+    This single run does not establish performance across all network
+    conditions, and does not show P3 is superior to P1 or P2. The exact room,
+    browser brand, Clumsy version/settings/filter/ports, phase marker times,
+    and per-packet experienced delay are not established by the JSON files.
+    Packet loss was not deliberately tested. Repeat the run and perform
+    matched P1/P2/P3 trials under the same documented impairment, compare
+    their decision stability and transition timing, and retain both peers'
+    separate exports before making comparative claims.
