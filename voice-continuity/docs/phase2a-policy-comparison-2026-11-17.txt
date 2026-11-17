@@ -1,0 +1,204 @@
+CONTROLLED P1/P2/P3 COMPARATIVE EXPERIMENT REPORT
+Evidence filenames and run event timestamps are 2026-11-17 UTC.
+Latest 20:xx UTC events fall on 18 Nov in IST.
+
+1. SCOPE AND EVIDENCE BASIS
+--------------------------
+This report records the nine-run P1/P2/P3 comparison described in the AVCP
+experiment evidence package supplied on 2026-11-18. It uses the package's
+final sections, "Analysis of the 18 supplied JSON exports" and "Revised
+conclusion," as authoritative. Those sections supersede the package's
+preliminary inventory, which had only identified P3 Run 3 as inspectable.
+
+The final analysis groups the 18 readable primary JSON exports into nine
+pairs by shared runId. Each pair has matching policy and real stats source,
+two manual markers, one changed LIVE -> ASYNC decision, one changed ASYNC ->
+LIVE decision per peer, applied events for both handoffs, and
+eventsDropped=0. Paired session start times differ by 1–160 ms. The package
+states that these are the nine official runs, based on the user's context;
+the JSON schema has no official-run flag.
+
+All 18 export filenames are listed below. The package also references two
+screenshots for P3 Run 3: image(20261117-203352).png and
+image(20261117-203145).png. They corroborate displayed P3/ASYNC and later
+LIVE state only; they do not establish event timing or audibility. The
+repository has no dedicated raw-evidence directory, so the JSONs and
+screenshots were not copied. Their original files remain referenced by
+filename as supplied in the user's Downloads/attachment evidence.
+
+Export labels below use filename suffixes only. The logs do not establish
+which file belongs to a particular physical peer; no A/B identity is
+assigned. Do not compare absolute timestamps across peers because browser
+clocks are not synchronized.
+
+2. REPORTED METHODOLOGY AND CONFIGURATION
+-----------------------------------------
+The reported comparison design is three runs each for P1, P2, and P3, with
+two browser peers paired by a shared run ID. The reported controlled
+network setup used Clumsy 0.3, configured 200 ms outbound UDP latency, and
+0% intentional packet loss. The existing controlled protocol specifies a
+healthy 60-second baseline, 120-second impairment observation, then a
+manual recovery marker and 60-second recovery observation, with fresh
+rooms and selected candidate-pair inspection per run.
+
+Machine evidence confirms for every export:
+  - the paired run ID and policy;
+  - statsSource=real;
+  - both marker events and both changed transitions; and
+  - no dropped events.
+
+The logs do not encode the Clumsy profile, active filter, selected
+candidate-pair ports, or per-packet experienced delay. The supplied package
+notes that the P3 Run 3 screenshots show a Clumsy 0.3 window, but do not
+clearly show active controls/filter. Therefore the settings above are
+reported test configuration, not independently verified by all 18 JSONs.
+Do not say each packet received exactly 200 ms extra delay or that actual
+packet loss was measured as zero; 0% is the intentional configured loss.
+
+3. TIMING DEFINITIONS
+---------------------
+For each individual export:
+  Degradation response = first changed LIVE -> ASYNC decision timestamp
+                         minus that export's impairment-start marker.
+  Recovery response    = first changed ASYNC -> LIVE decision timestamp
+                         minus that export's recovery-start marker.
+  ASYNC handoff        = corresponding handoff-applied timestamp minus
+                         the changed LIVE -> ASYNC decision timestamp.
+  LIVE handoff         = corresponding handoff-applied timestamp minus
+                         the changed ASYNC -> LIVE decision timestamp.
+
+Thus marker-to-decision response is separate from decision-to-
+handoff-applied latency. Handoff values below are not marker-to-application
+times and are not pending-to-applied intervals. Negative marker-to-decision
+values are retained as recorded: a negative value means the decision
+timestamp precedes that peer's manual marker timestamp. Do not shift or
+correct marker times.
+
+4. PAIRED RUN RESULTS
+---------------------
+Values are ordered as degradation response / recovery response in seconds,
+then ASYNC / LIVE decision-to-handoff-applied in milliseconds.
+
+P1 RUN 1
+  Run ID: avc-run-a9bebf83-9192-4f0b-b2b2-d99e6b2b449f
+  avc-switches-2026-11-17T16-34-28-851Z.json: 10.070 / 5.391 s; 13 / 4 ms
+  avc-switches-2026-11-17T16-34-32-381Z.json: 8.422 / 4.140 s; 14 / 8 ms
+
+P1 RUN 2
+  Run ID: avc-run-a0b8b4a3-6141-4e36-86af-816ba18147f0
+  avc-switches-2026-11-17T17-02-37-404Z.json: 10.272 / 5.240 s; 22 / 4 ms
+  avc-switches-2026-11-17T17-02-51-159Z.json: 8.584 / 3.571 s; 25 / 5 ms
+
+P1 RUN 3
+  Run ID: avc-run-68eb4ad3-23df-462d-860b-50d20a35fb7b
+  avc-switches-2026-11-17T17-20-18-707Z.json: 8.324 / 3.441 s; 22 / 3 ms
+  avc-switches-2026-11-17T17-20-30-873Z.json: 9.780 / 5.112 s; 24 / 8 ms
+
+P2 RUN 1
+  Run ID: avc-run-a95778b7-b987-42f5-9a25-5b8376a01353
+  avc-switches-2026-11-17T19-14-15-098Z.json: 3.181 / 4.291 s; 8 / 8 ms
+  avc-switches-2026-11-17T19-14-25-877Z.json: 1.606 / -0.718 s; 14 / 2 ms
+
+P2 RUN 2
+  Run ID: avc-run-d267a028-e3f6-46e4-ab0c-16ec1e68088b
+  avc-switches-2026-11-17T19-26-25-219Z.json: 3.555 / 6.725 s; 4 / 1 ms
+  avc-switches-2026-11-17T19-26-29-642Z.json: -0.881 / 4.071 s; 6 / 9 ms
+
+P2 RUN 3
+  Run ID: avc-run-687fee5f-bdee-486a-95d4-c7149e7dac3f
+  avc-switches-2026-11-17T19-37-15-720Z.json: 10.336 / 6.823 s; 3 / 2 ms
+  avc-switches-2026-11-17T19-37-19-738Z.json: 6.910 / 5.388 s; 8 / 6 ms
+
+P3 RUN 1
+  Run ID: avc-run-1daec1c7-d2d9-474c-af6b-9a79a57e436e
+  avc-switches-2026-11-17T19-48-26-489Z.json: 11.629 / 2.405 s; 11 / 1 ms
+  avc-switches-2026-11-17T19-48-31-808Z.json: 9.041 / 1.668 s; 9 / 10 ms
+
+P3 RUN 2
+  Run ID: avc-run-e3ab0681-2474-4343-8795-5b9e8030e603
+  avc-switches-2026-11-17T20-22-28-026Z.json: 8.785 / 5.233 s; 10 / 3 ms
+  avc-switches-2026-11-17T20-22-33-414Z.json: 11.695 / 5.716 s; 12 / 8 ms
+
+P3 RUN 3
+  Run ID: avc-run-762feacc-214a-467d-bd40-63c6994497fa
+  avc-switches-2026-11-17T20-34-37-806Z.json: 11.172 / 5.735 s; 5 / 3 ms
+  avc-switches-2026-11-17T20-34-42-143Z.json: 10.665 / 4.159 s; 5 / 4 ms
+
+5. ANOMALIES AND METRIC DISCREPANCIES
+------------------------------------
+Preserve these P2 marker anomalies exactly:
+  - P2 Run 1 export avc-switches-2026-11-17T19-14-25-877Z.json records its
+    ASYNC -> LIVE decision 718 ms before its recovery-start marker. Its
+    reported recovery response is -0.718 s.
+  - P2 Run 2 export avc-switches-2026-11-17T19-26-29-642Z.json records its
+    LIVE -> ASYNC decision 881 ms before its impairment-start marker. Its
+    reported degradation response is -0.881 s.
+
+These are timestamp/marker-order anomalies, not values to adjust. Any
+aggregate response-time calculation must state an explicit rule for
+handling negative values; do not silently omit or replace them.
+
+For P3 Run 2, a prior chat summary reports handoff values of 13/10 ms for
+ASYNC and 8/3 ms for LIVE. Those differ from the event-derived
+decision-to-handoff-applied values above: 10/12 ms for ASYNC and 3/8 ms for
+LIVE, ordered by the two export suffixes. Keep the distinction and use the
+explicit event basis above for this report; do not silently mix the chat
+summary with JSON-derived intervals.
+
+6. P1 SYNOPSIS / IMPLEMENTATION DIFFERENCE
+------------------------------------------
+The implemented P1 is named "threshold with persistence and hysteresis."
+In the current implementation it uses fixed degradation thresholds of
+loss >= 5% OR RTT >= 300 ms for three consecutive samples, and recovery
+thresholds below loss 2% AND RTT 200 ms for five consecutive samples. The
+original project synopsis, Section 6.4, Table 2, describes instantaneous
+threshold decisions from a single sample, without persistence or
+hysteresis. This is a known specification/implementation discrepancy.
+Comparative response values describe the implemented policy, not the
+synopsis's instantaneous version. No policy logic was changed for this
+report.
+
+7. INTERPRETATION AND LIMITATIONS
+---------------------------------
+The records support that each paired run used real-input policy logs and
+recorded both local changed decisions and successful handoff applications
+on each peer. The package reports one applied event per mode and no
+failure/error event type in the 18 logs.
+Successful handoff events do not prove uninterrupted audible continuity,
+measure interruption duration, or establish subjective voice quality. No
+audio recording or direct audibility metric is present. P3 Run 3 screenshots
+corroborate displayed state only.
+
+The two peers' clocks are not synchronized. Response durations are
+calculated only within each export, using that export's own manual marker.
+Markers approximate phase boundaries and do not establish the exact moment
+the impairment utility began affecting packets. The reported 200 ms is a
+configured delay, not proof of per-packet delay. Intentional packet loss
+was set to 0%; loss impairment was not evaluated by these runs.
+
+Three repetitions per policy provide a small descriptive dataset, not
+statistical evidence of superiority. This report makes no claim that P1,
+P2, or P3 is superior. Do not infer broad network robustness from this
+single setup. The P1 discrepancy, P2 marker anomalies, and P3 Run 2 metric
+definition discrepancy must remain visible in any later summary.
+
+No aggregate means or inferential comparisons are reported here. If later
+summaries are calculated, report peer-level values, define how negative
+marker intervals are handled, and avoid treating two peer exports from one
+run as independent repetitions.
+
+8. EVIDENCE ARTIFACTS AND REMAINING GAPS
+---------------------------------------
+The supplied evidence package identifies all 18 raw exports by filename
+above and two P3 Run 3 screenshots by filename. The exports were available
+in the user's Downloads when inspected; the screenshot artifacts were
+referenced in the supplied package. Since this repository has no dedicated
+raw evidence directory, this report references those artifacts without
+copying them. Keeping them available outside the repository remains
+necessary for independent re-analysis.
+
+The JSON exports do not independently verify each run's browser brand,
+room, Clumsy filter/settings, selected candidate pair/ports, or exact
+impairment onset. They also do not establish audible continuity. Keep the
+raw paired exports and run notes together if they are later added to a
+versioned evidence archive.

@@ -25,22 +25,22 @@ The central research contribution is the implementation and comparison of plugga
 | Manual async voice recording and transfer | User passed desktop–desktop and bidirectional desktop–Android scenarios, stable IDs/deduplication, delayed ACK/retries, and receiver disconnection. A 2026-11-16 run with DevTools loss/latency profiles delivered successfully, but whether those profiles impaired the WebSocket transfer path is unverified. |
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
-| P2 DAM-style adaptive policy | Implemented as a separate module; automated tests pass; a real-measurement two-peer LIVE → ASYNC → LIVE run is documented, while adaptive-boundary and persistence stability still need broader evaluation |
-| P3 trend-based adaptive policy | Implemented and automated-tested; a two-peer real-measurement LIVE → ASYNC → LIVE RTT-trend run is documented; repeated runs and matched P1/P2 comparison remain |
+| P2 DAM-style adaptive policy | Implemented as a separate module; automated tests pass; its three paired real-measurement runs are included in the comparative report; adaptive-boundary and persistence stability still need broader evaluation |
+| P3 trend-based adaptive policy | Implemented and automated-tested; its three paired real-measurement runs are included in the comparative report; broader evaluation remains |
 | Persistent store and automatic async delivery | Not implemented; current manual transfer relays one selected chunk at a time and does not save it on the server |
 | Unified conversation thread and delivery state | Not implemented yet |
 | Controlled network degradation testing | WebRTC shaped observations exist; manual transfer under DevTools 10% loss and 200 ms profiles succeeded, but profile effect on the WebSocket transfer path is unverified; controlled transfer impairment testing remains pending |
-| Comparative policy evaluation | Not implemented yet |
+| Comparative policy evaluation | Nine paired P1/P2/P3 browser-run exports are documented with per-export timings; descriptive evidence only, with no statistical superiority claim |
 
 P1 applies its real-source proposals to the local outgoing WebRTC audio track. Simulated proposals remain dry-run, and the manual VERIFY control remains a separate development override. Recording and chunk sending are still manual; there is no server-side audio storage, offline queue, or policy-triggered sending.
 
 ## Planned system
 
 1. Repeat and broaden P2's real-media evaluation, including adaptive-boundary and persistence behavior under fluctuating measurements.
-2. Compare P1, P2, and P3 under identical repeatable degradation profiles, measuring unnecessary switching, transition latency, delivery delay, and continuity.
+2. Review the nine-run descriptive comparison, retain its evidence caveats, and conduct broader repeats before making comparative performance claims.
 3. Consider P4 only if schedule allows enough real traces to retune its thresholds credibly.
 
-The P1 end-to-end handoff milestone is complete. First real-browser handoff runs for P2 and P3 are documented. P3's run demonstrates the observed RTT-driven LIVE → ASYNC → LIVE transition in two peers; repeated runs and matched P1/P2 comparisons remain before comparative performance claims.
+The P1 end-to-end handoff milestone is complete. Real-browser P2/P3 handoff runs and a nine-run paired P1/P2/P3 comparison are documented. The comparison is descriptive; broader independent trials and stronger control evidence are still needed before making comparative performance or superiority claims.
 
 ## Repository layout
 
@@ -116,6 +116,7 @@ Select a policy with the `policy` query parameter, for example `?policy=p2-dam` 
 - [Phase 1 handoff](voice-continuity/docs/phase1-handoff.txt) — baseline implementation, test record, run instructions, and known constraints.
 - [Phase 2a design](voice-continuity/docs/phase2a-design.txt) — architecture and early design decisions.
 - [Phase 2a addendum](voice-continuity/docs/phase2a-addendum.txt) — later decisions and corrections that take precedence where notes differ.
+- [Controlled P1/P2/P3 comparison report — 17–18 November 2026](voice-continuity/docs/phase2a-policy-comparison-2026-11-17.txt) — nine paired runs, per-export decision and handoff timings, anomalies, method, and evidence limits.
 - The Phase 2a addendum now documents P2's DAM-style adaptive hysteresis, its implementation parameters, automated test coverage, and real-browser validation procedure.
 - [Phase 2a verification record — 2026-11-13](voice-continuity/docs/phase2a-verification-2026-11-13.txt) — desktop and phone probe pause/resume observations plus the replayable P1 simulator result.
 - [Controlled degradation test plan](voice-continuity/docs/phase2a-controlled-degradation-plan.txt) — repeatable Chrome DevTools packet-loss and delay profiles for one shaped desktop peer.
