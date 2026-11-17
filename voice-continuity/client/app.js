@@ -59,6 +59,7 @@
   var recorderMetrics = null;
   var recorderStopping = false;
   var asyncRecorder = null;
+  var microphoneMuted = false;
   var voiceTransfersByChunkId = Object.create(null);
   var receivedVoiceTransfers = Object.create(null);
   var lastPeerMode = null;
@@ -621,6 +622,7 @@
 
   function setStatus(text) {
     statusEl.textContent = text;
+    window.dispatchEvent(new CustomEvent('avc:status', { detail: text }));
   }
 
   function send(obj) {
@@ -630,6 +632,26 @@
     }
     return false;
   }
+
+  AVC.changeMicrophone = function (deviceId) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error('Microphone selection is unavailable.'));
+    var oldStream = localStream;
+    return navigator.mediaDevices.getUserMedia({ audio: deviceId ? { deviceId: { exact: deviceId } } : true, video: false })
+      .then(function (nextStream) {
+        var nextTrack = nextStream.getAudioTracks()[0];
+        if (!nextTrack) throw new Error('The selected device did not provide an audio track.');
+        nextTrack.enabled = !microphoneMuted;
+        var replace = pc && audioSender && handoff.getState().appliedMode === 'LIVE'
+          ? audioSender.replaceTrack(nextTrack) : Promise.resolve();
+        return replace.then(function () {
+          localStream = nextStream;
+          if (oldStream) oldStream.getTracks().forEach(function (track) { track.stop(); });
+          if (handoff && typeof handoff.updateMicTrack === 'function') handoff.updateMicTrack(nextTrack);
+          updateRecordingControls();
+          return nextTrack;
+        });
+      });
+  };
 
   // ---------- Monitor display ----------
 
@@ -1135,6 +1157,7 @@
       joinBtn.disabled = false;
       return;
     }
+    window.dispatchEvent(new CustomEvent('avc:media-ready'));
     updateExperimentControls();
     log('Microphone ready');
 
@@ -1144,7 +1167,12 @@
 
     ws.onopen = function () {
       log('Signaling connected (' + scheme + location.host + ')');
-      send({ type: 'join', room: room });
+      if (AVC.productCall && AVC.productToken) {
+        send({ type: 'product-auth', token: AVC.productToken, lobby: false });
+        send({ type: 'join', room: AVC.productCall.room, callId: AVC.productCall.id });
+      } else {
+        send({ type: 'join', room: room });
+      }
     };
     ws.onmessage = function (ev) {
       var msg;
@@ -1182,10 +1210,15 @@
     log('Hung up');
     cleanup();
     setStatus('Not connected');
+    window.dispatchEvent(new CustomEvent('avc:hangup'));
   }
 
   joinBtn.addEventListener('click', join);
   hangupBtn.addEventListener('click', hangup);
+  window.addEventListener('avc:mute-request', function (event) {
+    microphoneMuted = !!event.detail;
+    if (localStream) localStream.getAudioTracks().forEach(function (track) { track.enabled = !microphoneMuted; });
+  });
   verifyBtn.addEventListener('click', toggleVerifySend);
   recordChunksBtn.addEventListener('click', function () {
     if (!asyncRecorder || !localStream) return;

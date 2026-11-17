@@ -171,6 +171,12 @@
       render();
     }
 
+    function updateMicTrack(track) {
+      if (!context || !track || track.kind !== 'audio' || track.readyState !== 'live') return false;
+      context.micTrack = track;
+      return true;
+    }
+
     function setPolicyMode(mode, source) {
       if (mode !== 'LIVE' && mode !== 'ASYNC') return Promise.resolve(false);
       policyMode = mode;
@@ -199,6 +205,7 @@
 
     return {
       attach: attach,
+      updateMicTrack: updateMicTrack,
       invalidate: invalidate,
       setPolicyMode: setPolicyMode,
       setManualOverride: setManualOverride,

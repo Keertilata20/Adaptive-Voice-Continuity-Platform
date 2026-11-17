@@ -1,0 +1,118 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const WebSocket = require('ws');
+
+function tempDir() { return fs.mkdtempSync(path.join(os.tmpdir(), 'avcp-product-')); }
+function nextMessage(socket, type, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { socket.off('message', onMessage); reject(new Error('Timed out waiting for ' + type)); }, timeoutMs);
+    function onMessage(raw) {
+      let message; try { message = JSON.parse(raw.toString()); } catch (_) { return; }
+      if (message.type !== type) return;
+      clearTimeout(timer); socket.off('message', onMessage); resolve(message);
+    }
+    socket.on('message', onMessage);
+  });
+}
+
+test('guest profiles pair once and survive a store restart', () => {
+  const { createProductStore } = require('../server/product');
+  const dir = tempDir(), file = path.join(dir, 'data.json');
+  try {
+    const store = createProductStore(file);
+    const a = store.createUser('12345678901234567890123456789012', 'Ava');
+    const b = store.createUser('abcdefabcdefabcdefabcdefabcdefab', 'Sam');
+    const invitation = store.createInvitation('12345678901234567890123456789012');
+    const paired = store.pair('abcdefabcdefabcdefabcdefabcdefab', invitation.code);
+    assert.equal(paired.contact.id, a.id);
+    assert.deepEqual(store.me('12345678901234567890123456789012').contacts.map(c => c.id), [b.id]);
+    assert.throws(() => store.pair('abcdefabcdefabcdefabcdefabcdefab', invitation.code), /invalid/);
+    const reopened = createProductStore(file);
+    assert.equal(reopened.me('12345678901234567890123456789012').user.displayName, 'Ava');
+    assert.equal(reopened.me('abcdefabcdefabcdefabcdefabcdefab').contacts[0].displayName, 'Ava');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('HTTP pairing and authenticated foreground call invitation lifecycle', async t => {
+  const dir = tempDir();
+  const child = spawn(process.execPath, ['server/server.js'], {
+    cwd: path.join(__dirname, '..'),
+    env: Object.assign({}, process.env, { PORT: '0', AVCP_DATA_FILE: path.join(dir, 'data.json') }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk.toString(); });
+  child.stderr.on('data', chunk => { output += chunk.toString(); });
+  let socketA, socketB, callSocketA, callSocketB;
+  t.after(async () => {
+    [socketA, socketB, callSocketA, callSocketB].forEach(ws => { if (ws) ws.close(); });
+    child.kill(); fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const startedAt = Date.now();
+  while (!/localhost:\d+/.test(output)) {
+    if (child.exitCode !== null) throw new Error('Server exited: ' + output);
+    if (Date.now() - startedAt > 5000) throw new Error('Server startup timeout: ' + output);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  const port = Number(output.match(/localhost:(\d+)/)[1]), base = 'http://127.0.0.1:' + port;
+  assert.equal((await fetch(base + '/')).status, 200);
+  const tokenA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', tokenB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  async function api(route, token, method, body) {
+    const response = await fetch(base + route, { method: method || 'GET', headers: Object.assign(token ? { Authorization: 'Bearer ' + token } : {}, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
+    const data = await response.json(); return { status: response.status, data };
+  }
+  const a = await api('/api/profile', null, 'POST', { token: tokenA, displayName: 'Laptop' });
+  const b = await api('/api/profile', null, 'POST', { token: tokenB, displayName: 'Android' });
+  assert.equal(a.status, 200); assert.equal(b.status, 200);
+  const invitation = await api('/api/invitations', tokenA, 'POST', {});
+  const pairing = await api('/api/pair', tokenB, 'POST', { code: invitation.data.code });
+  assert.equal(pairing.status, 200);
+  const denied = await api('/api/me', 'cccccccccccccccccccccccccccccccc');
+  assert.equal(denied.status, 401);
+
+  async function lobby(token) {
+    const ws = new WebSocket('ws://127.0.0.1:' + port);
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+    const ready = nextMessage(ws, 'product-ready'); ws.send(JSON.stringify({ type: 'product-auth', token, lobby: true }));
+    await ready; return ws;
+  }
+  socketA = await lobby(tokenA); socketB = await lobby(tokenB);
+  const incomingP = nextMessage(socketB, 'call-incoming');
+  const callResult = await api('/api/calls', tokenA, 'POST', { contactId: b.data.user.id });
+  assert.equal(callResult.status, 201);
+  const incoming = await incomingP;
+  assert.equal(incoming.caller.displayName, 'Laptop');
+  assert.equal(incoming.call.room, undefined);
+
+  const acceptedLocalP = nextMessage(socketB, 'call-accepted-local');
+  const acceptedCallerP = nextMessage(socketA, 'call-accepted');
+  socketB.send(JSON.stringify({ type: 'call-accept', callId: callResult.data.call.id }));
+  const acceptedLocal = await acceptedLocalP, acceptedCaller = await acceptedCallerP;
+  assert.equal(acceptedCaller.call.id, callResult.data.call.id);
+  assert.equal(acceptedLocal.call.room, callResult.data.call.room);
+
+  async function callPeer(token) {
+    const ws = new WebSocket('ws://127.0.0.1:' + port);
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+    const ready = nextMessage(ws, 'product-ready'), joined = nextMessage(ws, 'joined');
+    ws.send(JSON.stringify({ type: 'product-auth', token }));
+    ws.send(JSON.stringify({ type: 'join', callId: callResult.data.call.id, room: callResult.data.call.room }));
+    await ready; await joined; return ws;
+  }
+  callSocketA = await callPeer(tokenA);
+  const peerJoined = nextMessage(callSocketA, 'peer-joined');
+  callSocketB = await callPeer(tokenB); await peerJoined;
+  const offerReceived = nextMessage(callSocketB, 'offer');
+  callSocketA.send(JSON.stringify({ type: 'offer', sdp: { type: 'offer', sdp: 'test-description' } }));
+  assert.equal((await offerReceived).sdp.sdp, 'test-description');
+
+  socketB.send(JSON.stringify({ type: 'call-live', callId: callResult.data.call.id }));
+  const busy = await api('/api/calls', tokenA, 'POST', { contactId: b.data.user.id });
+  assert.equal(busy.status, 409);
+});

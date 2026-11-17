@@ -2,133 +2,72 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Adaptive Voice Continuity Platform</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101a2a">
+  <title>AVCP — Voice, kept together</title>
+  <link rel="manifest" href="/manifest.webmanifest">
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 1rem auto; padding: 0 0.75rem; }
-    button { padding: 0.5rem 0.8rem; margin: 0.15rem; }
-    input { padding: 0.5rem; }
-    pre { background: #111; color: #ddd; padding: 0.5rem; overflow: auto; font-size: 12px; margin: 0.25rem 0; }
-    #log { height: 200px; }
-    #statsView { max-height: 420px; }
-    textarea { width: 100%; height: 140px; font-family: monospace; font-size: 11px; box-sizing: border-box; }
-    h2 { font-size: 1rem; margin: 1rem 0 0.25rem; }
-    .dev { border: 1px dashed #c60; padding: 0.4rem; margin-top: 0.5rem; }
+    :root { color-scheme: light; --ink:#152238; --muted:#718096; --line:#e4eaf1; --blue:#3568dd; --pale:#f3f6fa; --green:#178361; }
+    * { box-sizing:border-box } body { margin:0; min-height:100vh; background:#f4f6fa; color:var(--ink); font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif }
+    button,input { font:inherit } button { cursor:pointer } button:disabled { cursor:not-allowed; opacity:.5 }
+    .topbar { background:#111c2d; color:#fff; padding:14px max(20px,calc((100vw - 1120px)/2)); display:flex; align-items:center; justify-content:space-between }
+    .brand { display:flex; gap:11px; align-items:center; font-weight:750; letter-spacing:.01em }.mark { width:34px;height:34px;border-radius:11px;background:#517bec;display:grid;place-items:center;font-size:19px }
+    .identity { color:#d7e0ed;font-size:13px }.layout { max-width:1120px;margin:30px auto;padding:0 20px;display:grid;grid-template-columns:310px minmax(0,1fr);gap:22px }
+    .panel,.maincard { background:white;border:1px solid var(--line);border-radius:18px;box-shadow:0 8px 28px #20324a0a }.panel { padding:20px }.maincard { min-height:620px;padding:30px;position:relative;overflow:hidden }
+    h1,h2,h3,p { margin-top:0 } h1 { font-size:30px;line-height:1.2;letter-spacing:-.03em;margin-bottom:9px } h2 { font-size:18px;margin-bottom:13px } h3 { font-size:15px }
+    .muted { color:var(--muted) }.eyebrow { color:var(--blue);text-transform:uppercase;letter-spacing:.12em;font-size:11px;font-weight:750;margin-bottom:9px }
+    .section-head { display:flex;align-items:center;justify-content:space-between;margin:22px 0 9px }.section-head h2 { margin:0 }.btn { border:0;border-radius:10px;padding:10px 15px;font-weight:650;background:var(--blue);color:white }.btn.secondary { background:#edf2ff;color:#284fb1 }.btn.quiet { background:transparent;color:#53657e;padding:7px 9px }.btn.danger { background:#c93e50 }.btn.small { font-size:13px;padding:7px 10px }
+    .field { width:100%;border:1px solid #dce3ec;border-radius:10px;padding:11px 12px;background:#fff;color:var(--ink);outline:none }.field:focus { border-color:#7898ee;box-shadow:0 0 0 3px #3568dd1c }
+    .fieldrow { display:flex;gap:8px }.contact { width:100%;display:flex;align-items:center;gap:12px;text-align:left;padding:11px 8px;border:0;border-radius:12px;background:white;color:var(--ink) }.contact:hover,.contact.selected { background:#f1f5ff }.avatar { width:40px;height:40px;border-radius:50%;display:grid;place-items:center;background:#e7edff;color:#3159bd;font-weight:750;flex:none }.presence { width:8px;height:8px;border-radius:50%;background:#a9b4c2;margin-left:auto }.presence.online { background:#26a879;box-shadow:0 0 0 3px #26a87920 }
+    .welcome { max-width:570px;margin:76px auto;text-align:center }.welcome-mark { margin:0 auto 22px;width:72px;height:72px;border-radius:24px;background:#eaf0ff;color:#3d66d1;font-size:33px;display:grid;place-items:center }
+    .welcome p { color:var(--muted);max-width:470px;margin:0 auto 25px }.empty { border:1px dashed #dbe2eb;border-radius:13px;padding:17px;text-align:center;color:var(--muted);font-size:13px }
+    .callbar { position:absolute;inset:auto 20px 18px;display:none;background:#111c2d;color:white;border-radius:16px;padding:15px 18px;align-items:center;gap:14px }.callbar.show { display:flex }.callbar .avatar { background:#344560;color:white }.callinfo { flex:1 }.callinfo strong { display:block }.callinfo small { color:#c0cbda }.callcontrols { display:flex;gap:7px }
+    .incoming { position:fixed;inset:0;background:#091321aa;display:none;align-items:center;justify-content:center;padding:20px;z-index:10 }.incoming.show { display:flex }.incoming-card { max-width:390px;width:100%;background:white;border-radius:22px;padding:28px;text-align:center;box-shadow:0 24px 90px #0004 }.incoming-card .avatar { margin:8px auto 16px;width:68px;height:68px;font-size:23px }.incoming-actions { display:flex;gap:10px;justify-content:center;margin-top:23px }
+    .toast { position:fixed;bottom:22px;left:50%;transform:translate(-50%,20px);background:#172338;color:white;padding:11px 16px;border-radius:10px;opacity:0;pointer-events:none;transition:.2s;z-index:20;max-width:calc(100vw - 32px) }.toast.show { opacity:1;transform:translate(-50%,0) }
+    .statusline { font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px }.statusdot { width:8px;height:8px;border-radius:50%;background:#d09b35 }.statusdot.online { background:#26a879 }
+    .history { display:grid;gap:9px }.history-item { display:flex;align-items:center;gap:11px;padding:10px 0;border-bottom:1px solid #edf0f4 }.history-item:last-child { border:0 }.history-item .avatar { width:34px;height:34px;font-size:12px }.history-item small { display:block;color:var(--muted) }
+    details.research { max-width:1120px;margin:0 auto 30px;padding:0 20px } details.research summary { cursor:pointer;color:#66758b;font-size:13px;padding:10px 0 } .dev { border:1px dashed #c60;padding:12px;margin:12px 0;background:#fff } pre { background:#111;color:#ddd;padding:8px;overflow:auto;font-size:12px;margin:5px 0 } textarea { width:100%;height:120px;font:11px monospace } #log { height:110px }
+    @media(max-width:760px) { .layout { grid-template-columns:1fr;margin:16px auto;gap:13px }.panel { order:2 }.maincard { min-height:510px;padding:22px }.welcome { margin:54px auto }.topbar { padding:12px 17px }.identity { max-width:150px;text-align:right }.callbar { inset:auto 10px 10px;padding:12px }.callcontrols { flex-wrap:wrap;justify-content:flex-end }.contact { padding:9px 6px } }
+    @media(prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important;transition:none!important } }
   </style>
 </head>
 <body>
-  <h1>Adaptive Voice Continuity Platform</h1>
+  <header class="topbar"><div class="brand"><span class="mark">◖</span><span>AVCP</span></div><div class="identity" id="identityLabel">Setting up your device…</div></header>
+  <main class="layout">
+    <aside class="panel">
+      <div class="statusline"><span id="connectionDot" class="statusdot"></span><span id="connectionLabel">Connecting…</span></div>
+      <div class="section-head"><h2>People</h2><button class="btn quiet" id="inviteBtn" type="button">＋ Invite</button></div>
+      <div id="contacts"><div class="empty">Your paired people will appear here.</div></div>
+      <div id="invitePanel" hidden style="margin-top:12px">
+        <p class="muted" style="font-size:13px;margin-bottom:8px">Share this one-time code. It expires in 30 minutes.</p>
+        <div class="fieldrow"><input id="inviteCode" class="field" readonly aria-label="Invitation code"><button id="copyInviteBtn" class="btn secondary small" type="button">Copy</button></div><button id="revokeInviteBtn" class="btn quiet small" type="button">Revoke code</button>
+      </div>
+      <div class="section-head"><h2>Pair with a code</h2></div>
+      <form id="pairForm" class="fieldrow"><input id="pairCode" class="field" placeholder="Paste invitation code" autocomplete="off" required aria-label="Invitation code"><button class="btn secondary small" type="submit">Pair</button></form>
+      <div class="section-head"><h2>Recent</h2></div>
+      <div id="history" class="history"><p class="muted" style="font-size:13px">Your calls will appear here.</p></div>
+    </aside>
+    <section class="maincard" aria-live="polite">
+      <div id="homeWelcome" class="welcome"><div class="welcome-mark">◖</div><div class="eyebrow">One conversation, kept together</div><h1>Voice that adapts with you.</h1><p>Start a live call with someone you’ve paired with. AVCP is building toward voice continuity when the network becomes unreliable.</p><div id="homeHint" class="muted" style="font-size:13px">Choose a person to call, or create an invitation to pair.</div></div>
+      <div id="callSummary" hidden><div class="eyebrow">Your conversation</div><h1 id="selectedName">Choose someone to call</h1><p id="callStatusText" class="muted">Live voice calls work while both people have AVCP open.</p><button id="callBtn" class="btn" type="button" disabled>Call</button></div>
+      <div id="callbar" class="callbar"><div id="callAvatar" class="avatar">A</div><div class="callinfo"><strong id="activeName">Calling…</strong><small id="activeStatus">Connecting securely</small><select id="micSelect" class="field" hidden aria-label="Microphone"></select></div><div class="callcontrols"><button id="muteBtn" class="btn secondary small" type="button" disabled>Mute</button><button id="hangupProductBtn" class="btn danger small" type="button">End</button></div></div>
+      <p id="productCallState" class="muted" style="position:absolute;bottom:76px;left:32px;font-size:13px"></p>
+    </section>
+  </main>
+  <div id="incomingOverlay" class="incoming" role="dialog" aria-modal="true" aria-labelledby="incomingTitle"><div class="incoming-card"><div class="eyebrow">Incoming call</div><div id="incomingAvatar" class="avatar">?</div><h2 id="incomingTitle">Someone is calling</h2><p class="muted">AVCP voice call</p><div class="incoming-actions"><button id="rejectBtn" class="btn danger" type="button">Decline</button><button id="acceptBtn" class="btn" type="button">Answer</button></div></div></div>
+  <div id="nameOverlay" class="incoming" role="dialog" aria-modal="true" aria-labelledby="nameTitle"><form id="nameForm" class="incoming-card"><div class="eyebrow">Your AVCP profile</div><div class="welcome-mark">◖</div><h2 id="nameTitle">What should people call you?</h2><p class="muted">This guest identity stays on this device. You can change the name later.</p><input id="displayNameInput" class="field" maxlength="48" required autocomplete="name" placeholder="Your name"><div class="incoming-actions"><button class="btn" type="submit">Continue</button></div></form></div>
+  <div id="toast" class="toast" role="status"></div>
 
-  <div>
-    <input id="room" type="text" placeholder="Room name" autocomplete="off">
-    <button id="joinBtn">Join</button>
-    <button id="hangupBtn" disabled>Hang up</button>
-  </div>
-  <p id="status">Not connected</p>
-
-  <h2>networkStats v1 (policy input, 1 s)</h2>
-  <pre id="statsView">(monitor starts when the call is connected)</pre>
-
-  <h2>Policy decision and handoff</h2>
-  <pre id="policyView">(policy starts when the call is connected)</pre>
-
-  <div class="dev" id="modeStatus" aria-live="polite">
-    <strong>Conversation modes (per direction)</strong><br>
-    <span id="localModeStatus">You → peer: policy LIVE; desired LIVE; applied unavailable</span><br>
-    <span id="peerModeStatus">Peer → you: unknown</span>
-    <p id="modeMismatch" hidden>Directions differ</p>
-    <small>ASYNC pauses your live outgoing track. Recording and chunk sending stay manual.</small>
-  </div>
-
-  <div class="dev">
-    <strong>Async voice chunks (local prototype)</strong><br>
-    <small>Manual recording creates local playable chunks. Press Send on an individual chunk to relay it to the peer; the server forwards it temporarily and does not store it.</small><br>
-    <button id="recordChunksBtn" disabled>Start chunk recording</button>
-    <button id="stopChunksBtn" disabled>Stop recording</button>
-    <button id="downloadTransferLogBtn">Download transfer diagnostics</button>
-    <label for="transferPhase">Test phase:</label>
-    <select id="transferPhase">
-      <option value="baseline">Baseline</option>
-      <option value="impairment-start">Impairment started</option>
-      <option value="impairment-end">Impairment ended / recovery</option>
-      <option value="recipient-disconnected">Recipient disconnected</option>
-      <option value="recipient-reconnected">Recipient reconnected</option>
-    </select>
-    <button id="markTransferPhaseBtn">Record phase marker</button>
-    <small>Markers are manual labels, not proof that network shaping took effect. The JSON contains transfer metadata only, never audio.</small>
-    <p id="recordingStatus" aria-live="polite">Join a call to enable recording.</p>
-    <pre id="recordingMetrics">No recording metrics yet.</pre>
-    <div id="recordedChunks"></div>
-    <h3>Received voice chunks</h3>
-    <div id="receivedChunks">No chunks received yet.</div>
-  </div>
-
-  <div class="dev">
-    <strong>Policy input source</strong><br>
-    <label for="statsSource">Source:</label>
-    <select id="statsSource">
-      <option value="real">Real WebRTC measurements</option>
-      <option value="simulated">Simulated RTCP values</option>
-    </select>
-    <small>Simulated values replace the sender-side RTCP and probe inputs to the policy; they do not shape the live network or audio.</small>
-    <div>
-      <label for="simLoss">Packet loss: <span id="simLossValue">0%</span></label><br>
-      <input id="simLoss" type="range" min="0" max="100" step="1" value="0">
-    </div>
-    <div>
-      <label for="simRtt">RTT: <span id="simRttValue">50 ms</span></label><br>
-      <input id="simRtt" type="range" min="0" max="1000" step="10" value="50">
-    </div>
-    <div>
-      <label for="simJitter">Jitter: <span id="simJitterValue">5 ms</span></label><br>
-      <input id="simJitter" type="range" min="0" max="100" step="1" value="5">
-    </div>
-    <button id="playScriptBtn">Replay degrade/recover sequence</button>
-    <button id="stopScriptBtn" disabled>Stop sequence</button>
-    <button id="downloadLogBtn">Download decision log</button>
-    <p id="simulatorState">Policy input: live WebRTC measurements</p>
-  </div>
-
-  <div class="dev" id="experimentControls">
-    <strong>Controlled comparison run</strong><br>
-    <small>Generate an ID on one peer and copy the exact ID to the other peer before joining. Each browser records its own markers and exports; nothing is shared automatically.</small><br>
-    <label for="experimentRunId">Run ID:</label>
-    <input id="experimentRunId" type="text" maxlength="80" autocomplete="off" placeholder="Generate or paste shared run ID">
-    <button id="generateRunIdBtn">Generate run ID</button>
-    <button id="applyRunIdBtn">Use for next call</button>
-    <p id="experimentRunStatus" aria-live="polite">Set the same run ID on both peers before joining.</p>
-    <button id="markImpairmentStartBtn" disabled>Mark impairment start</button>
-    <button id="markRecoveryStartBtn" disabled>Mark recovery start</button>
-    <p id="experimentMarkerStatus" aria-live="polite">Markers require an active decision-log session with a run ID.</p>
-  </div>
-
-  <h2>Debug (not part of the contract)</h2>
-  <pre id="debugView">-</pre>
-
-  <div class="dev">
-    <strong>DEV / VERIFY only</strong><br>
-    <button id="verifyBtn" disabled>VERIFY: stop sending (replaceTrack(null))</button>
-    <button id="reportBtn">Build VERIFY report</button>
-    <textarea id="reportOut" readonly placeholder="VERIFY report appears here (also copied to clipboard if allowed)"></textarea>
-  </div>
-
-  <h2>Log</h2>
-  <pre id="log"></pre>
-
+  <!-- Existing research and verification interface remains available on demand. -->
+  <details class="research"><summary>Research and diagnostics</summary><div class="dev"><label for="room">Room</label> <input id="room" type="text" placeholder="Room name" autocomplete="off"><button id="joinBtn" type="button">Join</button><button id="hangupBtn" type="button" disabled>Hang up</button><p id="status">Not connected</p></div>
+    <h2>networkStats v1</h2><pre id="statsView">(monitor starts when the call is connected)</pre><h2>Policy decision and handoff</h2><pre id="policyView">(policy starts when the call is connected)</pre>
+    <div class="dev" id="modeStatus"><strong>Conversation modes</strong><br><span id="localModeStatus">You → peer: unavailable</span><br><span id="peerModeStatus">Peer → you: unknown</span><p id="modeMismatch" hidden>Directions differ</p><small>ASYNC recording and sending remain separate from this research controls area.</small></div>
+    <div class="dev"><strong>Async voice chunks (manual research workflow)</strong><br><small>Chunks are transiently relayed to a connected peer.</small><br><button id="recordChunksBtn" disabled>Start chunk recording</button><button id="stopChunksBtn" disabled>Stop recording</button><button id="downloadTransferLogBtn">Download transfer diagnostics</button><label for="transferPhase">Test phase:</label><select id="transferPhase"><option value="baseline">Baseline</option><option value="impairment-start">Impairment started</option><option value="impairment-end">Recovery</option><option value="recipient-disconnected">Recipient disconnected</option><option value="recipient-reconnected">Recipient reconnected</option></select><button id="markTransferPhaseBtn">Record phase marker</button><p id="recordingStatus">Join a call to enable recording.</p><pre id="recordingMetrics">No recording metrics yet.</pre><div id="recordedChunks"></div><h3>Received voice chunks</h3><div id="receivedChunks">No chunks received yet</div></div>
+    <div class="dev"><strong>Policy input source</strong><br><label for="statsSource">Source:</label><select id="statsSource"><option value="real">Real WebRTC measurements</option><option value="simulated">Simulated RTCP values</option></select><small>Simulated inputs do not shape the real network or audio.</small><div><label for="simLoss">Packet loss: <span id="simLossValue">0%</span></label><br><input id="simLoss" type="range" min="0" max="100" value="0"></div><div><label for="simRtt">RTT: <span id="simRttValue">50 ms</span></label><br><input id="simRtt" type="range" min="0" max="1000" step="10" value="50"></div><div><label for="simJitter">Jitter: <span id="simJitterValue">5 ms</span></label><br><input id="simJitter" type="range" min="0" max="100" value="5"></div><button id="playScriptBtn">Replay simulated degrade/recover sequence</button><button id="stopScriptBtn" disabled>Stop sequence</button><button id="downloadLogBtn">Download decision log</button><p id="simulatorState">Policy input: live WebRTC measurements</p></div>
+    <div class="dev" id="experimentControls"><strong>Controlled comparison run</strong><br><label for="experimentRunId">Run ID:</label><input id="experimentRunId" type="text" maxlength="80"><button id="generateRunIdBtn">Generate run ID</button><button id="applyRunIdBtn">Use for next call</button><p id="experimentRunStatus">Set run ID on both peers.</p><button id="markImpairmentStartBtn" disabled>Mark impairment start</button><button id="markRecoveryStartBtn" disabled>Mark recovery start</button><p id="experimentMarkerStatus">Markers require active run ID.</p></div>
+    <h2>Debug</h2><pre id="debugView">-</pre><div class="dev"><strong>DEV / VERIFY only</strong><br><button id="verifyBtn" disabled>VERIFY: stop sending (replaceTrack(null))</button><button id="reportBtn">Build VERIFY report</button><textarea id="reportOut" readonly></textarea></div><h2>Log</h2><pre id="log"></pre>
+  </details>
   <audio id="remoteAudio" autoplay playsinline hidden></audio>
-
-  <script src="monitor.js"></script>
-  <script src="probe.js"></script>
-  <script src="policies/p1-naive.js"></script>
-  <script src="policies/p2-dam.js"></script>
-  <script src="policies/p3-trend.js"></script>
-  <script src="engine.js"></script>
-  <script src="handoff.js"></script>
-  <script src="modes.js"></script>
-  <script src="async-recorder.js"></script>
-  <script src="simulator.js"></script>
-  <script src="decision-log.js"></script>
-  <script src="transfer-log.js"></script>
-  <script src="app.js"></script>
+  <script src="monitor.js"></script><script src="probe.js"></script><script src="policies/p1-naive.js"></script><script src="policies/p2-dam.js"></script><script src="policies/p3-trend.js"></script><script src="engine.js"></script><script src="handoff.js"></script><script src="modes.js"></script><script src="async-recorder.js"></script><script src="simulator.js"></script><script src="decision-log.js"></script><script src="transfer-log.js"></script><script src="app.js"></script><script src="product-app.js"></script><script>if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/service-worker.js').catch(function () {});</script>
 </body>
 </html>

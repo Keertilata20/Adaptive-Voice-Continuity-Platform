@@ -31,6 +31,10 @@ The central research contribution is the implementation and comparison of plugga
 | Unified conversation thread and delivery state | Not implemented yet |
 | Controlled network degradation testing | WebRTC shaped observations exist; manual transfer under DevTools 10% loss and 200 ms profiles succeeded, but profile effect on the WebSocket transfer path is unverified; controlled transfer impairment testing remains pending |
 | Comparative policy evaluation | Nine paired P1/P2/P3 browser-run exports are documented with per-export timings; descriptive evidence only, with no statistical superiority claim |
+| Foreground product experience | Product home, persistent guest profile, expiring/revocable pairing codes, contacts/presence, call history, incoming/outgoing call flow, active-call mute and microphone selection are implemented around the existing WebRTC client |
+| Product call coordination | Authenticated WebSocket presence and server-coordinated ringing/accept/reject/busy/cancel/missed/end lifecycle are implemented; calls require both apps open |
+| Product service persistence | Guest identities, pair relationships, and invitations persist in a local JSON store; call state and presence remain in memory |
+| PWA shell | Install manifest, app icon, and cached foreground shell are added; offline calling is not supported |
 
 P1 applies its real-source proposals to the local outgoing WebRTC audio track. Simulated proposals remain dry-run, and the manual VERIFY control remains a separate development override. Recording and chunk sending are still manual; there is no server-side audio storage, offline queue, or policy-triggered sending.
 
@@ -82,7 +86,9 @@ npm install
 npm start
 ```
 
-Open `http://localhost:3000` in two browser windows, enter the same room name, and join from both. Use headphones to reduce feedback. The monitor starts after the WebRTC connection reaches `connected`.
+Open `http://localhost:3000` in two browsers. Create a display name on each device, create an invitation on one, and enter its code on the other. Select the paired person and call; the recipient must have AVCP open to receive the incoming call. Use headphones to reduce feedback. The monitor starts after the WebRTC connection reaches `connected`.
+
+The product interface is foreground-only. The research and verification controls remain in the page's “Research and diagnostics” section. To run the legacy room-based research path, open that section and use its room controls. Product pairing data is stored in `voice-continuity/server/data.json` and is excluded from git.
 
 To test from a phone, serve the page over HTTPS. One documented option is a Cloudflare quick tunnel:
 
@@ -97,7 +103,11 @@ Select a policy with the `policy` query parameter, for example `?policy=p2-dam` 
 ## Current limitations
 
 - The live media path has been verified on the same Wi-Fi, not across mobile data or a broad range of networks.
-- There is no TURN service, ICE restart, automatic fallback, or asynchronous voice delivery yet.
+- There is no TURN service, ICE restart, or automatic recording/chunk delivery integration yet. The user-facing call UI currently wraps the existing real WebRTC media path; ASYNC recording and transfer remain manual research controls.
+- Voice chunks are still transient relays to a connected peer. Persistent conversations, durable queues, message playback history, and retention/deletion controls are not implemented.
+- Guest identity is stored in browser local storage and the server JSON file. Clearing browser data loses the device credential. This is not a production account or recovery system.
+- Incoming calls require the recipient's app to be open and connected. Mobile background calling, push notifications, and native calling behavior are not implemented.
+- Call history is currently local to the browser. Server persistence covers guest identities, contacts, and invitations only; live call state and presence are in memory.
 - Probe messages are intentionally small. They help detect delay, packet loss, and outages but do not prove that the path can carry usable live audio bandwidth.
 - The server keeps rooms in memory and is intended for a two-peer prototype, not production use.
 - Browser/device coverage is limited; the latest phone probe check used Chrome on Android. Keep both clients visible during monitor experiments because background tabs and phone screen locking can throttle activity.
