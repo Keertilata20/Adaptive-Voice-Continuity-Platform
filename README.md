@@ -26,6 +26,7 @@ The central research contribution is the implementation and comparison of plugga
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
 | P2 DAM-style adaptive policy | Implemented as a separate module; automated tests pass; a real-measurement two-peer LIVE → ASYNC → LIVE run is documented, while adaptive-boundary and persistence stability still need broader evaluation |
+| P3 trend-based adaptive policy | Implemented as a separate module using smoothed, robust metric slopes; automated tests cover trend and safety cases; real-browser validation remains |
 | Persistent store and automatic async delivery | Not implemented; current manual transfer relays one selected chunk at a time and does not save it on the server |
 | Unified conversation thread and delivery state | Not implemented yet |
 | Controlled network degradation testing | WebRTC shaped observations exist; manual transfer under DevTools 10% loss and 200 ms profiles succeeded, but profile effect on the WebSocket transfer path is unverified; controlled transfer impairment testing remains pending |
@@ -36,11 +37,10 @@ P1 applies its real-source proposals to the local outgoing WebRTC audio track. S
 ## Planned system
 
 1. Repeat and broaden P2's real-media evaluation, including adaptive-boundary and persistence behavior under fluctuating measurements.
-2. Implement the trend-based P3 policy if schedule allows.
-3. Compare implemented policies under identical repeatable degradation profiles, measuring unnecessary switching, transition latency, delivery delay, and continuity.
-4. Consider P4 only if schedule allows enough real traces to retune its thresholds credibly.
+2. Compare P1, P2, and P3 under identical repeatable degradation profiles, measuring unnecessary switching, transition latency, delivery delay, and continuity.
+3. Consider P4 only if schedule allows enough real traces to retune its thresholds credibly.
 
-The P1 end-to-end handoff milestone is complete. P2 is implemented and its first real-browser handoff run is documented; repeatable adaptive-behavior evaluation is next before comparative performance claims.
+The P1 end-to-end handoff milestone is complete. P2's first real-browser handoff run is documented. P3 is implemented and covered by automated policy tests, but has not been browser-validated. Repeatable comparative evaluation remains before performance claims.
 
 ## Repository layout
 
@@ -62,6 +62,7 @@ Adaptive-Voice-Continuity-Platform/
       policies/
         p1-naive.js     Threshold policy with persistence and hysteresis
         p2-dam.js       DAM-style adaptive hysteresis policy
+        p3-trend.js     Robust trend-based adaptive policy
     server/
       server.js        Static HTTP server, signaling relay, and transient voice-chunk relay
     docs/
@@ -91,7 +92,7 @@ cloudflared tunnel --url http://localhost:3000
 
 Open the printed HTTPS URL on the phone and join the same room. The tunnel carries the web page and signaling; WebRTC audio travels directly between peers. The current setup has STUN but no TURN relay, so some NATs or networks may prevent the live media path from connecting.
 
-Select a policy with the `policy` query parameter, for example `?policy=p2-dam`; P1 remains the default. P2 parameters are configurable through `AVC.policies['p2-dam'].configure({...})` in the page's developer console. Simulated samples remain dry-run and are tagged as such in the downloadable decision log.
+Select a policy with the `policy` query parameter, for example `?policy=p2-dam` or `?policy=p3-trend`; P1 remains the default. P2 and P3 parameters are configurable through `AVC.policies['p2-dam'].configure({...})` and `AVC.policies['p3-trend'].configure({...})` in the page's developer console. Simulated samples remain dry-run and are tagged as such in the downloadable decision log.
 
 ## Current limitations
 

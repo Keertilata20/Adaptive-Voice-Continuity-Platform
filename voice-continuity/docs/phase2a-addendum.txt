@@ -118,6 +118,99 @@ Where this file and the design note disagree, THIS FILE WINS.
   behavior. A real-browser P2 run is recorded in section 8; further repeats
   and comparison against P1 remain necessary.
 
+9. P3 TREND-BASED ADAPTIVE POLICY (IMPLEMENTED; BROWSER VALIDATION PENDING)
+  P3 is registered as policies['p3-trend'] and uses the unchanged contract:
+    getMode(networkStats, history) -> 'LIVE' | 'ASYNC'
+  It is independent of P1/P2 policy state and uses the shared networkStats v1
+  schema. The engine and app select it with ?policy=p3-trend; real decisions
+  use the existing handoff controller, while simulated decisions remain
+  dry-run. Decision logs already store its parameters, reason, full trend
+  diagnostics, input samples, and input source.
+
+  TREND ESTIMATION
+    - Use at most the current sample and 8 prior samples (9 one-second
+      samples, approximately a 9-second window), requiring at least 6 valid
+      samples and 5 seconds of elapsed measurement time.
+    - Smooth each metric with a centered 3-sample median. Estimate its rate
+      in units per second using the Theil-Sen slope: the median of every
+      valid pairwise slope between smoothed samples. This robust estimate
+      reduces sensitivity to a single outlier and does not require fitting
+      a parametric network model.
+    - Compute separate slopes for probe/RTCP RTT, packet-loss fraction, and
+      jitter. Positive slopes contribute to a deterioration score; negative
+      slopes contribute to a recovery score. Each contribution is the
+      directional slope divided by that metric's configured scale, and the
+      contributions are summed. Missing metrics do not become zero and do
+      not contribute.
+    - A trend score must meet its configured score limit at consecutive
+      evaluations: two for deterioration and three for recovery by default.
+      This confirms a sustained direction across overlapping windows; P3
+      does not use P1/P2's absolute metric boundaries or bad/good sample
+      counts as its primary decision criterion.
+    - Noise is measured as the median absolute sample-to-sample change for
+      each metric in the trend window. If any metric exceeds its configured
+      noise limit, the score requirement is multiplied by 1.5. Median
+      smoothing, a robust slope, this noise guard, and directional
+      confirmation are intended to limit isolated spikes and reversals.
+
+  DEFAULT PARAMETERS
+    trendWindowSamples=9; minTrendSamples=6; smoothingWindowSamples=3;
+    minTrendElapsedMs=5000; maxSampleGapMs=2500; maxSampleAgeMs=2500;
+    probeStaleMs=1500;
+    deterioration slopes: RTT 20 ms/s, loss 0.01/s, jitter 5 ms/s;
+    recovery slopes: RTT 20 ms/s, loss 0.01/s, jitter 5 ms/s;
+    deteriorationScoreThreshold=1; recoveryScoreThreshold=1;
+    deteriorationConfirmSamples=2; recoveryConfirmSamples=3;
+    noise limits (median absolute per-second change): RTT 80 ms/s,
+    loss 0.08 fraction/s, jitter 40 ms/s;
+    noisyScoreMultiplier=1.5.
+  All are configurable through
+  AVC.policies['p3-trend'].configure({...}); invalid window, count, slope,
+  duration, fraction-rate, or score parameters are rejected. Configuration
+  resets P3's private confirmation state without touching another policy.
+
+  MEASUREMENT SAFETY AND LOGGING
+    P3 prefers an open, fresh probe; on a stale probe it can use only the
+    contract's round-trip timeout-loss estimate. If the probe is closed, it
+    accepts fresh RTCP. Invalid metric values are ignored. Missing trend
+    history, stale current samples, invalid timestamps, and large timestamp
+    gaps cannot trigger a transition; unavailable data preserves the
+    current mode and clears the confirmation count. Diagnostics include the
+    selected window, per-metric slope, robust variation, sample count and
+    elapsed duration, normalized scores and limits, noisy classification,
+    confirmation counts, source, and decision reason.
+
+  AUTOMATED COVERAGE AND LIMITS
+    Focused automated tests cover sustained worsening/recovery, flat healthy
+    input, isolated spikes, oscillation, insufficient history, missing,
+    invalid and stale input, repeated transitions, configuration validation,
+    and state isolation. The tests establish policy behavior only. P3 has not
+    been validated in a real browser, and this implementation does not
+    establish that the selected trend scales or windows are optimal.
+
+  BROWSER VALIDATION PROCEDURE
+    For each policy (?policy=p1-naive, ?policy=p2-dam, then ?policy=p3-trend),
+    use the same two visible Brave sessions on the same Windows laptop, a
+    fresh room, real WebRTC measurements, and the same controlled impairment
+    procedure. Confirm bidirectional audio and LIVE/applied LIVE before
+    shaping. Record a 30-second unshaped baseline in both sessions. Select
+    the host-to-host UDP candidate pair and build Clumsy's outbound UDP
+    filter from the ports actually observed for that run; record the filter,
+    selected pair, and settings. Apply 200 ms outbound latency with packet
+    loss at 0%, then mark impairment-start on both peers and hold the profile
+    for at least 60 seconds. Stop Clumsy, mark recovery on both peers, and
+    observe for at least another 60 seconds or until both peers report
+    LIVE/applied LIVE. Do not use VERIFY, simulated input, manual mode
+    changes, or chunk sends in this experiment.
+
+    Export each peer's decision log for every policy run. Repeat each policy
+    three times before drawing comparative conclusions. Compare marker-to-
+    decision and pending-to-applied times, switch count and direction,
+    measured RTT/loss/jitter series, P3 slope/score/noise evidence, and
+    directly observed audio continuity. Keep the two peers' independent
+    local decisions distinct. The configured 200 ms value is not proof that
+    every packet experienced that delay; this is not a packet-loss test.
+
 P2 REAL-BROWSER VALIDATION PROCEDURE
   1. Open two visible Brave windows at the same local app URL, each with
      ?policy=p2-dam, and join a fresh room. Set both input selectors to
