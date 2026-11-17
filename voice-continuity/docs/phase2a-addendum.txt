@@ -115,7 +115,8 @@ Where this file and the design note disagree, THIS FILE WINS.
   deterioration, noisy readings, recovery, stale/unavailable readings,
   repeated cycles, parameter validation, and P1/P2 engine reset isolation.
   These tests validate policy logic, not browser media or real network
-  behavior. P2 still requires the controlled browser experiment below.
+  behavior. A real-browser P2 run is recorded in section 8; further repeats
+  and comparison against P1 remain necessary.
 
 P2 REAL-BROWSER VALIDATION PROCEDURE
   1. Open two visible Brave windows at the same local app URL, each with
@@ -148,3 +149,128 @@ P2 REAL-BROWSER VALIDATION PROCEDURE
   of real automatic P2 handoff. The 200 ms setting is a configured
   impairment; report measured probe/RTCP effects and do not claim every
   packet received exactly that additional delay.
+
+8. REAL-BROWSER P2 CONTROLLED IMPAIRMENT RUN – 2026-11-17
+  Result: successful observed automatic LIVE -> ASYNC -> LIVE handoff under
+  real WebRTC measurements in both peers. This was a user-run browser
+  experiment; the JSON exports independently record local policy decisions
+  and local handoff outcomes. The reported audio behavior below is a direct
+  browser observation, not something the JSON files measure.
+
+  USER-REPORTED SETUP
+    - Adaptive Voice Continuity Platform, Room 2, two Brave sessions on one
+      Windows laptop, both using ?policy=p2-dam.
+    - Clumsy 0.3 was configured for 200 ms outbound UDP latency with a
+      narrow filter targeting the selected WebRTC candidate-pair ports.
+    - The exact filter text and candidate port numbers for this run are not
+      present in either decision-log export or in the test details supplied
+      with them. Do not substitute the ports/filter from the earlier P1 run.
+    - The user reports that both peers began connected with bidirectional
+      audio, audio became inaudible during impairment as both interfaces
+      showed ASYNC applied, and audio returned after Clumsy was stopped and
+      both interfaces returned to LIVE. The user reports not pressing VERIFY
+      or manually changing send mode during this run.
+
+  JSON-VERIFIED SESSION METADATA
+    avc-switches-2026-11-17T11-04-00-442Z.json:
+      session started 2026-11-17 10:56:01.762Z; 479 policy-decision events;
+      0 dropped events.
+    avc-switches-2026-11-17T11-04-14-932Z.json:
+      session started 2026-11-17 10:56:01.752Z; 494 policy-decision events;
+      0 dropped events.
+
+    Both exports identify policy "P2 DAM-style adaptive hysteresis",
+    statsSource "real", statsSources ["real"], the same default P2
+    parameters, and a Windows Chrome 157 user-agent string. That UA string
+    does not by itself establish Brave; the browser name is from the user's
+    setup report. Each export contains two switch events, two handoff
+    transition-pending events, two handoff-applied events, and two
+    handoff-transition-applied events. Neither contains a manual-override
+    event or a transition-failed event.
+
+  CHRONOLOGICAL DECISIONS AND HANDOFFS (TIMES UTC)
+    Baseline: Immediately before impairment, probe RTT medians in the
+    sampled decisions were about 1.8-2.7 ms. At the degrading transition,
+    the adaptive baseline contained 10 healthy samples: RTT median 1.50 ms
+    in one export and 1.55 ms in the other, with near-zero MAD and loss
+    median 0. The adaptive boundaries therefore remained at the configured
+    300 ms RTT / 5% loss deterioration and 200 ms RTT / 2% loss recovery
+    values. This run did not exercise a shifted adaptive boundary.
+
+    Degradation: Both exports show the first consecutive RTT-boundary
+    readings at tick 327 (probe median RTT about 404-407 ms; persistence
+    streak 1), then tick 328 (about 405-409 ms; streak 2), followed by the
+    LIVE -> ASYNC decision at tick 329 around 11:01:29.75Z. At that decision,
+    probe median RTT was 408.8 ms and 410.3 ms respectively; probe forward
+    loss was 0. RTCP RTT was 401.947 ms in one export and 426.361 ms in the
+    other, with RTCP fractionLost 0 in both. ICE current RTT was 422 ms and
+    400 ms. The reason was "degradation-persistence-satisfied" with the
+    required count of 3 and noisy=false. The threshold crossed was RTT; the
+    loss threshold did not trigger.
+
+    Both decision events still show stats.sendMode LIVE, which is the mode
+    before the asynchronous media operation completed. Each peer then logged
+    handoff-transition-pending for desired ASYNC, handoff-applied with
+    source real about 13 ms later, and handoff-transition-applied about
+    16 ms after pending. This distinguishes the policy proposal from the
+    successfully applied local media state.
+
+    Recovery: After the reported Clumsy stop, the exports show low probe
+    RTTs and zero probe loss. RTCP was stale at the recovery transitions
+    (ages about 28,988 ms and 31,991 ms), while the fresh probe measurements
+    were used. One peer transitioned ASYNC -> LIVE at tick 365 around
+    11:02:05.75Z with probe median RTT 1.7 ms, probe loss 0, and reason
+    "recovery-persistence-satisfied". The other transitioned at tick 367
+    around 11:02:07.74Z with probe median RTT 1.5 ms, probe loss 0, and the
+    same reason. Both transitions had recoverLoss 0.02, recoverRttMs 200,
+    and reported required persistence 5 at the transition. In each export,
+    the decision's stats.sendMode is still ASYNC; handoff-applied then
+    records LIVE with source real about 12 ms after pending, followed by
+    handoff-transition-applied.
+
+    Recovery-persistence nuance: In the first export, tick 364 immediately
+    before the LIVE decision recorded recoveredStreak 5, recoveredRequired
+    8, and noisy=true. At tick 365, noisy was false and the reported
+    recoveredRequired was 5; the policy transitioned on that decision.
+    Thus the run does not demonstrate eight consecutive readings under an
+    unchanged noisy requirement. The required count adapted as the noise
+    classification changed. The second export had noisy=false and a
+    five-reading recovery streak through its transition. This observed
+    requirement change should be considered when evaluating persistence
+    stability; it is documented here without changing policy logic.
+
+  MEASUREMENT BOUNDARIES AND INTERPRETATION
+    - At both ASYNC triggers, probe loss, RTCP fractionLost, and reported
+      RTCP packetsLost were zero. One export contains a probe loss sample
+      up to 0.04 elsewhere in the session; it was not the transition
+      trigger and does not indicate a deliberate loss profile.
+    - The exports support elevated measured probe/RTCP/ICE RTT during the
+      degradation transition and low probe/ICE RTT during recovery. They do
+      not record Clumsy's configured value, filter expression, selected
+      candidate address/ports, audible quality, or whether every packet
+      experienced 200 ms additional delay.
+    - The exports record each peer's local state. They do not independently
+      log the other peer's receipt of mode announcements or establish
+      bidirectional audio quality. Those are covered only by the user's
+      direct browser observations above.
+    - Packet loss was not deliberately tested. No bandwidth/throughput,
+      independent device/network pair, repeated randomized run, or P1-vs-P2
+      comparison was performed in this experiment.
+
+  P2 EVALUATION
+    This run demonstrates the intended DAM-style consecutive-reading
+    behavior in a real browser: both peers used real measurements, waited
+    for three consecutive RTT-degraded samples, paused their local live
+    outgoing tracks after successful handoff operations, and restored LIVE
+    after probe-based recovery while RTCP was stale. It also demonstrates
+    two independent policy instances reaching the same overall result.
+
+    It does not yet fully validate P2's adaptive behavior. The healthy
+    baseline left the adaptive boundaries at their defaults, and the first
+    peer's noisy recovery requirement changed during its persistence streak.
+    Repeat this run with complete Clumsy/filter/port records; include
+    additional stable and fluctuating baseline conditions; examine whether
+    persistence changes mid-streak produce acceptable stability; and run
+    P1 and P2 under identical impairment traces before making comparative
+    performance claims. The observed LIVE -> ASYNC -> LIVE result is valid
+    for this tested setup, not proof of broad network robustness.

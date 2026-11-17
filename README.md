@@ -25,7 +25,7 @@ The central research contribution is the implementation and comparison of plugga
 | Manual async voice recording and transfer | User passed desktop–desktop and bidirectional desktop–Android scenarios, stable IDs/deduplication, delayed ACK/retries, and receiver disconnection. A 2026-11-16 run with DevTools loss/latency profiles delivered successfully, but whether those profiles impaired the WebSocket transfer path is unverified. |
 | Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
 | Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
-| P2 DAM-style adaptive policy | Implemented as a separate module; adaptive RTT/loss boundaries and noise-sensitive persistence; automated tests pass, real-browser P2 validation remains |
+| P2 DAM-style adaptive policy | Implemented as a separate module; automated tests pass; a real-measurement two-peer LIVE → ASYNC → LIVE run is documented, while adaptive-boundary and persistence stability still need broader evaluation |
 | Persistent store and automatic async delivery | Not implemented; current manual transfer relays one selected chunk at a time and does not save it on the server |
 | Unified conversation thread and delivery state | Not implemented yet |
 | Controlled network degradation testing | WebRTC shaped observations exist; manual transfer under DevTools 10% loss and 200 ms profiles succeeded, but profile effect on the WebSocket transfer path is unverified; controlled transfer impairment testing remains pending |
@@ -35,12 +35,12 @@ P1 applies its real-source proposals to the local outgoing WebRTC audio track. S
 
 ## Planned system
 
-1. Validate P2's real-media handoff in a browser using measured WebRTC degradation and recovery.
+1. Repeat and broaden P2's real-media evaluation, including adaptive-boundary and persistence behavior under fluctuating measurements.
 2. Implement the trend-based P3 policy if schedule allows.
 3. Compare implemented policies under identical repeatable degradation profiles, measuring unnecessary switching, transition latency, delivery delay, and continuity.
 4. Consider P4 only if schedule allows enough real traces to retune its thresholds credibly.
 
-The P1 end-to-end handoff milestone is complete. P2 is implemented and has automated policy tests; its real-browser handoff validation is the next step before policy comparison.
+The P1 end-to-end handoff milestone is complete. P2 is implemented and its first real-browser handoff run is documented; repeatable adaptive-behavior evaluation is next before comparative performance claims.
 
 ## Repository layout
 
