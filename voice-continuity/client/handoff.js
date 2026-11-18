@@ -9,6 +9,8 @@
     var onState = options.onState || function () {};
     var onApplied = options.onApplied || function () {};
     var onEvent = options.onEvent || function () {};
+    var beforeApply = options.beforeApply || function () { return Promise.resolve(); };
+    var onFailure = options.onFailure || function () {};
     var context = null;
     var generation = 0;
     var policyMode = 'LIVE';
@@ -89,30 +91,35 @@
         attemptedMode = targetMode;
         attemptedSource = targetSource;
         if (targetMode === appliedMode) return true;
-        var track = expectedContext.micTrack;
-        if (!expectedContext.sender || typeof expectedContext.sender.replaceTrack !== 'function') {
-          throw new Error('Audio sender is unavailable');
-        }
-        if (!track || track.readyState !== 'live') {
-          throw new Error('Live microphone track is unavailable');
-        }
-
-        return expectedContext.sender.replaceTrack(targetMode === 'ASYNC' ? null : track)
-          .then(function () {
-            if (!isCurrent(expectedContext, expectedGeneration)) return false;
-            appliedMode = targetMode;
-            error = null;
-            failedMode = null;
-            try {
-              onApplied(targetMode, { source: targetSource, context: expectedContext });
-            } catch (callbackError) {
-              onEvent('applied-callback-error', { mode: targetMode,
-                message: callbackError && callbackError.message ? callbackError.message : String(callbackError) });
-            }
-            onEvent('transition-applied', { mode: targetMode, source: targetSource });
-            render();
-            return true;
-          });
+        var previousMode = appliedMode;
+        return Promise.resolve(beforeApply(targetMode, previousMode, {
+          source: targetSource, context: expectedContext
+        })).then(function () {
+          if (!isCurrent(expectedContext, expectedGeneration)) return false;
+          var track = expectedContext.micTrack;
+          if (!expectedContext.sender || typeof expectedContext.sender.replaceTrack !== 'function') {
+            throw new Error('Audio sender is unavailable');
+          }
+          if (!track || track.readyState !== 'live') {
+            throw new Error('Live microphone track is unavailable');
+          }
+          return expectedContext.sender.replaceTrack(targetMode === 'ASYNC' ? null : track);
+        }).then(function (result) {
+          if (result === false) return false;
+          if (!isCurrent(expectedContext, expectedGeneration)) return false;
+          appliedMode = targetMode;
+          error = null;
+          failedMode = null;
+          try {
+            onApplied(targetMode, { source: targetSource, context: expectedContext });
+          } catch (callbackError) {
+            onEvent('applied-callback-error', { mode: targetMode,
+              message: callbackError && callbackError.message ? callbackError.message : String(callbackError) });
+          }
+          onEvent('transition-applied', { mode: targetMode, source: targetSource });
+          render();
+          return true;
+        });
       }).catch(function (err) {
         if (!isCurrent(expectedContext, expectedGeneration)) return false;
         var message = err && err.message ? err.message : String(err);
@@ -121,6 +128,8 @@
           failedMode = attemptedMode;
         }
         onEvent('transition-failed', { mode: attemptedMode, source: attemptedSource, message: message });
+        try { onFailure(attemptedMode, appliedMode, err, { source: attemptedSource, context: expectedContext }); }
+        catch (callbackError) { onEvent('failure-callback-error', { message: callbackError.message || String(callbackError) }); }
         render();
         return false;
       });
@@ -203,6 +212,12 @@
       return reconcile(true);
     }
 
+    function retry() {
+      error = null;
+      failedMode = null;
+      return reconcile(true);
+    }
+
     return {
       attach: attach,
       updateMicTrack: updateMicTrack,
@@ -210,6 +225,7 @@
       setPolicyMode: setPolicyMode,
       setManualOverride: setManualOverride,
       clearManualOverride: clearManualOverride,
+      retry: retry,
       getState: snapshot
     };
   }

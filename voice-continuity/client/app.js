@@ -60,6 +60,11 @@
   var recorderStopping = false;
   var asyncRecorder = null;
   var microphoneMuted = false;
+  var automaticRecording = false;
+  var continuityCircuitOpen = false;
+  var continuityContext = null;
+  var safetyRetryTimer = null;
+  var safetyRetryAttempts = 0;
   var voiceTransfersByChunkId = Object.create(null);
   var receivedVoiceTransfers = Object.create(null);
   var lastPeerMode = null;
@@ -67,8 +72,66 @@
   var handoff = AVC.handoff.create({
     onState: renderHandoffState,
     onApplied: handleHandoffApplied,
-    onEvent: handleHandoffEvent
+    onEvent: handleHandoffEvent,
+    beforeApply: beforeHandoffApply,
+    onFailure: handleHandoffFailure
   });
+
+  function beforeHandoffApply(targetMode, appliedMode) {
+    if (targetMode !== 'LIVE' || appliedMode !== 'ASYNC' || !automaticRecording ||
+        !asyncRecorder || !asyncRecorder.isRecording()) return Promise.resolve();
+    recorderStopping = true;
+    updateRecordingControls();
+    recordingStatus.textContent = 'Network recovered. Saving the final voice chunk before returning to LIVE…';
+    return new Promise(function (resolve, reject) {
+      asyncRecorder.stop(function (error) {
+        recorderStopping = false;
+        updateRecordingControls();
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  }
+
+  function handleHandoffFailure(targetMode, appliedMode) {
+    if (targetMode === 'LIVE' && appliedMode === 'ASYNC' && automaticRecording &&
+        !continuityCircuitOpen && continuityContext && asyncRecorder && !asyncRecorder.isRecording()) {
+      if (!asyncRecorder.start(localStream)) continuityFailure('Recording could not resume after a failed LIVE handoff.');
+    }
+  }
+
+  function continuityFailure(message) {
+    continuityCircuitOpen = true;
+    window.dispatchEvent(new CustomEvent('avc:recording-state', { detail: false }));
+    window.dispatchEvent(new CustomEvent('avc:continuity-error', { detail: message }));
+    if (AVC.decisionLog) AVC.decisionLog.recordInputEvent('continuity-failure', { message: message });
+    if (handoff.getState().appliedMode === 'ASYNC') handoff.setPolicyMode('LIVE', 'continuity-safety');
+  }
+
+  function scheduleSafetyRetry() {
+    if (safetyRetryTimer || handoff.getState().appliedMode !== 'ASYNC' || handoff.getState().desiredMode !== 'LIVE') return;
+    var delay = Math.min(15000, 1000 * Math.pow(2, safetyRetryAttempts));
+    safetyRetryAttempts += 1;
+    safetyRetryTimer = setTimeout(function () {
+      safetyRetryTimer = null;
+      if (handoff.getState().appliedMode === 'ASYNC' && handoff.getState().desiredMode === 'LIVE') handoff.retry();
+    }, delay);
+  }
+
+  function startAutomaticRecording() {
+    if (!AVC.productCall || AVC.productCall.continuityEnabled !== true || !localStream || !asyncRecorder) return false;
+    if (automaticRecording && asyncRecorder.isRecording()) return true;
+    continuityContext = { conversationId: AVC.productCall.conversationId, callId: AVC.productCall.id,
+      senderName: AVC.productUserName || '', recipientName: AVC.productPeerName || '' };
+    automaticRecording = true;
+    if (!asyncRecorder.start(localStream)) {
+      automaticRecording = false;
+      continuityFailure('Automatic recording is unavailable in this browser. AVCP is returning the call to LIVE.');
+      return false;
+    }
+    window.dispatchEvent(new CustomEvent('avc:recording-state', { detail: true }));
+    return true;
+  }
 
   function recordTransferEvent(type, details) {
     if (AVC.transferLog) AVC.transferLog.record(type, details);
@@ -177,6 +240,8 @@
     if (AVC.decisionLog) AVC.decisionLog.recordInputEvent('handoff-' + type, details);
     if (type === 'transition-failed') {
       log('Adaptive handoff failed (' + details.mode + '): ' + details.message);
+      window.dispatchEvent(new CustomEvent('avc:continuity-error', { detail: 'Could not apply ' + details.mode + ' mode. ' + details.message }));
+      if (details.mode === 'LIVE') scheduleSafetyRetry();
     }
   }
 
@@ -188,14 +253,23 @@
     });
     log('Applied send mode: ' + mode + ' (' + details.source + ')');
     if (mode === 'ASYNC') {
-      if (!asyncRecorder || !asyncRecorder.isRecording()) {
+      if (details.source === 'real' && AVC.productCall && AVC.productCall.continuityEnabled === true) {
+        startAutomaticRecording();
+      } else if (!asyncRecorder || !asyncRecorder.isRecording()) {
         recordingStatus.textContent = 'ASYNC mode active. Start chunk recording when ready.';
       }
-    } else if (mode === 'LIVE' && asyncRecorder && asyncRecorder.isRecording()) {
-      recorderStopping = true;
-      recordingStatus.textContent = 'LIVE mode active. Finalizing the current async chunk…';
-      asyncRecorder.stop();
+    } else if (mode === 'LIVE') {
+      clearTimeout(safetyRetryTimer); safetyRetryTimer = null; safetyRetryAttempts = 0;
+      automaticRecording = false;
+      continuityContext = null;
+      window.dispatchEvent(new CustomEvent('avc:recording-state', { detail: false }));
+      if (asyncRecorder && asyncRecorder.isRecording()) {
+        recorderStopping = true;
+        recordingStatus.textContent = 'LIVE mode active. Finalizing the current async chunk…';
+        asyncRecorder.stop();
+      }
     }
+    window.dispatchEvent(new CustomEvent('avc:applied-mode', { detail: { mode: mode, source: details.source } }));
     renderHandoffState(handoff.getState());
   }
 
@@ -217,6 +291,11 @@
   }
 
   function handleRecordedChunk(chunk) {
+    var durableSave = Promise.resolve();
+    if (automaticRecording) {
+      if (!continuityContext || !AVC.productVoiceDelivery) return Promise.reject(new Error('The persistent voice queue is not ready.'));
+      durableSave = AVC.productVoiceDelivery.enqueue(chunk, continuityContext);
+    }
     recordTransferEvent('chunk-created', {
       chunkId: chunk.chunkId,
       seq: chunk.seq,
@@ -277,6 +356,7 @@
     item.appendChild(transferStatus);
     recordedChunks.appendChild(item);
     recordingStatus.textContent = 'Recorded ' + chunk.seq + ' chunk(s). Download them to keep a copy.';
+    return durableSave;
   }
 
   function handleRecordingEvent(event) {
@@ -288,6 +368,7 @@
         (event.details.chunkMs / 1000) + ' s each).';
       updateRecordingControls();
       log('Async chunk recording started (' + event.details.mimeType + ')');
+      if (automaticRecording) window.dispatchEvent(new CustomEvent('avc:recording-state', { detail: true }));
     } else if (event.type === 'chunk-start' && event.details.restartOverheadMs !== null) {
       var gap = event.details.restartOverheadMs;
       if (recorderMetrics) {
@@ -304,6 +385,8 @@
       updateRecordingControls();
       renderRecordingMetrics();
       log('Async chunk recording stopped (' + event.details.chunks + ' chunks total)');
+      window.dispatchEvent(new CustomEvent('avc:recording-state', { detail: false }));
+      if (!pc) { automaticRecording = false; continuityContext = null; }
     } else if (event.type === 'error') {
       recorderStopping = false;
       if (recorderMetrics) recorderMetrics.errors += 1;
@@ -311,6 +394,7 @@
       updateRecordingControls();
       renderRecordingMetrics();
       log('Async chunk recorder error: ' + event.details.message);
+      if (automaticRecording) continuityFailure('Voice recording or local queue failed: ' + event.details.message + '. AVCP is returning to LIVE.');
     }
   }
 
@@ -607,6 +691,7 @@
     lastPeerMode = state.peerMode;
     peerModeStatus.textContent = 'Peer -> you: ' + (state.peerMode || 'unknown');
     renderHandoffState(handoff.getState());
+    window.dispatchEvent(new CustomEvent('avc:mode-state', { detail: state }));
   }
 
   if (AVC.modes) AVC.modes.start({
@@ -670,11 +755,25 @@
     statsView.textContent = JSON.stringify(policyStats, roundReplacer, 2);
     var decision = AVC.engine ? AVC.engine.evaluate(policyStats) : null;
     if (decision) {
+      var handoffRequested = false;
       if (statsSource === 'simulated') {
         simulatedProposal = decision.mode;
       } else {
         simulatedProposal = null;
-        handoff.setPolicyMode(decision.mode, 'real');
+        if (AVC.productCall && AVC.productCall.continuityEnabled === true && AVC.productCall.continuityReady !== true && decision.mode === 'ASYNC') {
+          handoff.setPolicyMode('LIVE', 'continuity-storage-unavailable');
+          handoffRequested = true;
+        } else if (AVC.productCall && AVC.productCall.continuityEnabled !== true && decision.mode === 'ASYNC') {
+          handoffRequested = false;
+        } else if (AVC.productCall && continuityCircuitOpen && decision.mode === 'ASYNC') {
+          handoff.setPolicyMode('LIVE', 'continuity-safety');
+          if (handoff.getState().error && handoff.getState().failedMode === 'LIVE') scheduleSafetyRetry();
+          handoffRequested = true;
+        } else {
+          if (decision.mode === 'LIVE') continuityCircuitOpen = false;
+          handoff.setPolicyMode(decision.mode, 'real');
+          handoffRequested = true;
+        }
       }
       if (AVC.decisionLog && AVC.decisionLog.recordDecision) {
         AVC.decisionLog.recordDecision(decision, policyStats, statsSource, simulatorMetadata);
@@ -690,10 +789,12 @@
         'Handoff desired/applied: ' + handoffState.desiredMode + '/' + handoffState.appliedMode +
         (handoffState.pending ? ' (pending)' : '') +
         (handoffState.error ? '\nHandoff failure: ' + handoffState.error : '') +
+        (!handoffRequested && statsSource === 'real' && AVC.productCall && decision.mode === 'ASYNC' ? '\nNot applied: both participants must consent to voice continuity.' : '') +
+        (AVC.productCall && continuityCircuitOpen ? '\nContinuity safety fallback is holding LIVE.' : '') +
         (simulatedProposal ? '\nSimulated proposal (dry-run): ' + simulatedProposal : '');
       if (decision.changed) {
         var message = 'Policy decision: ' + decision.from + ' -> ' + decision.mode +
-          ' (' + statsSource + (statsSource === 'simulated' ? '; dry-run' : '; handoff requested') +
+          ' (' + statsSource + (statsSource === 'simulated' ? '; dry-run' : handoffRequested ? '; handoff requested' : '; continuity consent is off') +
           '; ' + decision.reason + ')';
         log(message);
         if (AVC.monitor) AVC.monitor.note(message);
@@ -701,6 +802,11 @@
           AVC.decisionLog.recordTransition(decision, policyStats, statsSource, simulatorMetadata);
         }
       }
+      window.dispatchEvent(new CustomEvent('avc:policy-proposal', { detail: {
+        mode: decision.mode, source: statsSource, applied: handoff.getState().appliedMode,
+          continuityEnabled: !!(AVC.productCall && AVC.productCall.continuityEnabled), blocked: continuityCircuitOpen,
+          storageReady: !!(AVC.productCall && AVC.productCall.continuityReady)
+      } }));
     }
     var rr = dbg.rawRemoteInbound || {};
     var lines = [];
@@ -1137,6 +1243,10 @@
   async function join() {
     var room = roomInput.value.trim();
     if (!room) { setStatus('Enter a room name'); return; }
+    continuityCircuitOpen = false;
+    clearTimeout(safetyRetryTimer); safetyRetryTimer = null; safetyRetryAttempts = 0;
+    automaticRecording = false;
+    continuityContext = null;
 
     log('Page: ' + location.origin + ' (secure context: ' + window.isSecureContext + ')');
     log('Browser: ' + navigator.userAgent);

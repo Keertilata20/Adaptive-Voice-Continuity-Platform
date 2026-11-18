@@ -39,11 +39,30 @@ test('guest profiles pair once and survive a store restart', () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('persistent voice store is idempotent, recipient-authorized, and expires records', () => {
+  const { createVoiceStore } = require('../server/voice-store');
+  const dir = tempDir(), index = path.join(dir, 'index.json'), bytes = Buffer.from('test webm bytes');
+  try {
+    const store = createVoiceStore(index, path.join(dir, 'audio'), { retentionMs: 10000 });
+    const input = { id: 'stable-chunk-1', conversationId: 'c'.repeat(64), senderId: 'sender', recipientId: 'receiver', seq: 1, durationMs: 3000, mimeType: 'audio/webm' };
+    assert.equal(store.put(input, bytes).duplicate, false);
+    assert.equal(store.put(input, bytes).duplicate, true);
+    assert.throws(() => store.put(input, Buffer.from('different')), /different content/);
+    assert.equal(store.markDelivered(input.id, 'sender'), null);
+    assert.equal(store.markDelivered(input.id, 'receiver').state, 'delivered');
+    const reopened = createVoiceStore(index, path.join(dir, 'audio'), { retentionMs: 10000 });
+    assert.equal(reopened.listFor('sender', 'outbox')[0].state, 'delivered');
+    reopened.purge(Date.now() + 20000);
+    assert.equal(reopened.get(input.id), null);
+    assert.equal(fs.existsSync(path.join(dir, 'audio', input.id + '.audio')), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('HTTP pairing and authenticated foreground call invitation lifecycle', async t => {
   const dir = tempDir();
   const child = spawn(process.execPath, ['server/server.js'], {
     cwd: path.join(__dirname, '..'),
-    env: Object.assign({}, process.env, { PORT: '0', AVCP_DATA_FILE: path.join(dir, 'data.json') }),
+    env: Object.assign({}, process.env, { PORT: '0', AVCP_DATA_FILE: path.join(dir, 'data.json'), AVCP_VOICE_DIR: path.join(dir, 'voice') }),
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let output = '';
@@ -69,11 +88,13 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   }
   const a = await api('/api/profile', null, 'POST', { token: tokenA, displayName: 'Laptop' });
   const b = await api('/api/profile', null, 'POST', { token: tokenB, displayName: 'Android' });
+  const tokenC = 'cccccccccccccccccccccccccccccccc';
+  const c = await api('/api/profile', null, 'POST', { token: tokenC, displayName: 'Unpaired' });
   assert.equal(a.status, 200); assert.equal(b.status, 200);
   const invitation = await api('/api/invitations', tokenA, 'POST', {});
   const pairing = await api('/api/pair', tokenB, 'POST', { code: invitation.data.code });
   assert.equal(pairing.status, 200);
-  const denied = await api('/api/me', 'cccccccccccccccccccccccccccccccc');
+  const denied = await api('/api/me', 'dddddddddddddddddddddddddddddddd');
   assert.equal(denied.status, 401);
 
   async function lobby(token) {
@@ -115,4 +136,36 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   socketB.send(JSON.stringify({ type: 'call-live', callId: callResult.data.call.id }));
   const busy = await api('/api/calls', tokenA, 'POST', { contactId: b.data.user.id });
   assert.equal(busy.status, 409);
+
+  const conversationId = callResult.data.call.conversationId;
+  const voiceId = 'recording-unique-1';
+  const rawHeaders = { Authorization: 'Bearer ' + tokenA, 'Content-Type': 'audio/webm',
+    'X-AVCP-Message-ID': voiceId, 'X-AVCP-Seq': '1', 'X-AVCP-Duration-Ms': '3000',
+    'X-AVCP-Mime-Type': 'audio/webm', 'X-AVCP-Created-At': String(Date.now()) };
+  const audioBytes = Buffer.from('persistent voice bytes');
+  const uploaded = await fetch(base + '/api/conversations/' + conversationId + '/voice', { method: 'POST', headers: rawHeaders, body: audioBytes });
+  assert.equal(uploaded.status, 201);
+  const duplicated = await fetch(base + '/api/conversations/' + conversationId + '/voice', { method: 'POST', headers: rawHeaders, body: audioBytes });
+  assert.equal(duplicated.status, 200);
+  assert.equal((await duplicated.json()).duplicate, true);
+  const conflict = await fetch(base + '/api/conversations/' + conversationId + '/voice', { method: 'POST', headers: rawHeaders, body: Buffer.from('different') });
+  assert.equal(conflict.status, 409);
+  const unauthorizedHeaders = Object.assign({}, rawHeaders, { Authorization: 'Bearer ' + tokenC, 'X-AVCP-Message-ID': 'unauthorized-chunk' });
+  const unauthorizedUpload = await fetch(base + '/api/conversations/' + conversationId + '/voice', { method: 'POST', headers: unauthorizedHeaders, body: audioBytes });
+  assert.equal(unauthorizedUpload.status, 403);
+
+  if (socketB) { const closed = new Promise(resolve => socketB.once('close', resolve)); socketB.close(); await closed; socketB = null; }
+  if (callSocketB) { callSocketB.close(); callSocketB = null; }
+  const inbox = await api('/api/voice/inbox', tokenB);
+  assert.equal(inbox.data.messages.length, 1);
+  const audioResponse = await fetch(base + '/api/voice/messages/' + voiceId + '/audio', { headers: { Authorization: 'Bearer ' + tokenB } });
+  assert.equal(Buffer.from(await audioResponse.arrayBuffer()).toString(), audioBytes.toString());
+  const delivered = await api('/api/voice/messages/' + voiceId + '/delivered', tokenB, 'POST', {});
+  assert.equal(delivered.data.message.state, 'delivered');
+  const outbox = await api('/api/voice/outbox', tokenA);
+  assert.equal(outbox.data.messages[0].state, 'delivered');
+  const unauthorizedAudio = await fetch(base + '/api/voice/messages/' + voiceId + '/audio', { headers: { Authorization: 'Bearer ' + tokenB } });
+  assert.equal(unauthorizedAudio.status, 200);
+  const unpairedAudio = await fetch(base + '/api/voice/messages/' + voiceId + '/audio', { headers: { Authorization: 'Bearer ' + tokenC } });
+  assert.equal(unpairedAudio.status, 404);
 });

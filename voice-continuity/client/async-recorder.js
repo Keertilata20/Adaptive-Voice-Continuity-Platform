@@ -33,11 +33,11 @@
     var recordingId = null;
     var stopCallbacks = [];
 
-    function finishStopCallbacks() {
+    function finishStopCallbacks(error) {
       var callbacks = stopCallbacks;
       stopCallbacks = [];
       callbacks.forEach(function (callback) {
-        try { callback(); } catch (err) { emit('error', { message: err.message || String(err) }); }
+        try { callback(error || null); } catch (err) { emit('error', { message: err.message || String(err) }); }
       });
     }
 
@@ -62,6 +62,7 @@
       previousStopRequestedAt = null;
       var parts = [];
       var failed = false;
+      var failureMessage = null;
       thisRecorder.ondataavailable = function (event) {
         if (event.data && event.data.size) parts.push(event.data);
       };
@@ -69,30 +70,44 @@
         active = false;
         stopping = true;
         failed = true;
+        failureMessage = event.error ? event.error.message : 'MediaRecorder error';
         clearTimeout(timer);
         emit('error', { message: event.error ? event.error.message : 'MediaRecorder error' });
       };
       thisRecorder.onstop = function () {
         var endedAt = Date.now();
         var stopRequestedAt = thisRecorder._avcStopRequestedAt || endedAt;
+        var persistence = Promise.resolve();
         if (parts.length) {
           var blob = new Blob(parts, { type: thisRecorder.mimeType || mimeType || 'application/octet-stream' });
           if (blob.size) {
             seq += 1;
-            onChunk({ chunkId: recordingId + '-' + seq, seq: seq, blob: blob,
+            try { persistence = Promise.resolve(onChunk({ chunkId: recordingId + '-' + seq, seq: seq, blob: blob,
               mimeType: blob.type, size: blob.size,
               tStart: startedAt, tEnd: stopRequestedAt,
-              durationMs: Math.max(0, stopRequestedAt - startedAt) });
+              durationMs: Math.max(0, stopRequestedAt - startedAt) })); }
+            catch (chunkError) { persistence = Promise.reject(chunkError); }
           }
         }
         if (active && !stopping) {
           previousStopRequestedAt = stopRequestedAt;
           startChunk();
+          persistence.catch(function (err) { emit('error', { message: err && err.message ? err.message : String(err) }); });
         } else {
           recorder = null;
           stopping = false;
-          if (!failed) emit('stopped', { chunks: seq });
-          finishStopCallbacks();
+          persistence.then(function () {
+            if (failed) {
+              emit('error', { message: failureMessage || 'MediaRecorder failed.' });
+              finishStopCallbacks(new Error(failureMessage || 'MediaRecorder failed.'));
+            } else {
+              emit('stopped', { chunks: seq });
+              finishStopCallbacks(null);
+            }
+          }).catch(function (err) {
+            emit('error', { message: err && err.message ? err.message : String(err) });
+            finishStopCallbacks(err);
+          });
         }
       };
       try {
@@ -138,7 +153,7 @@
       stop: function (onStopped) {
         if (typeof onStopped === 'function') stopCallbacks.push(onStopped);
         if (!active && !stopping) {
-          finishStopCallbacks();
+          finishStopCallbacks(null);
           return false;
         }
         if (stopping) return true;
@@ -153,7 +168,7 @@
           recorder = null;
           stopping = false;
           emit('stopped', { chunks: seq });
-          finishStopCallbacks();
+          finishStopCallbacks(null);
         }
         return true;
       },

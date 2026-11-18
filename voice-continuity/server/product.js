@@ -5,6 +5,10 @@
 const fs = require('fs');
 const crypto = require('crypto');
 
+function conversationIdFor(firstId, secondId) {
+  return crypto.createHash('sha256').update([firstId, secondId].sort().join(':')).digest('hex');
+}
+
 function createProductStore(filename) {
   let state = { users: {}, tokens: {}, invitations: {}, calls: {} };
   try {
@@ -21,7 +25,10 @@ function createProductStore(filename) {
   const id = () => crypto.randomBytes(16).toString('hex');
   const safeUser = user => ({ id: user.id, displayName: user.displayName, createdAt: user.createdAt });
   function userForToken(token) { const uid = state.tokens[token]; return uid && state.users[uid]; }
-  function contactsFor(user) { return (user.contacts || []).map(uid => state.users[uid]).filter(Boolean).map(safeUser); }
+  function contactsFor(user) {
+    return (user.contacts || []).map(uid => state.users[uid]).filter(Boolean).map(contact =>
+      Object.assign(safeUser(contact), { conversationId: conversationIdFor(user.id, contact.id) }));
+  }
   function createUser(token, displayName) {
     if (typeof token !== 'string' || !/^[a-f0-9-]{32,40}$/i.test(token)) throw new Error('Invalid device credential');
     let user = userForToken(token);
@@ -67,8 +74,18 @@ function createProductStore(filename) {
     if (!owner || !(owner.contacts || []).includes(contactId)) return null;
     return state.users[contactId] || null;
   }
+  function getConversationMembers(user, conversationId) {
+    if (!user) return null;
+    for (const contactId of (user.contacts || [])) {
+      if (conversationIdFor(user.id, contactId) === conversationId && state.users[contactId]) {
+        return [user, state.users[contactId]];
+      }
+    }
+    return null;
+  }
   function publicUser(user) { return user && safeUser(user); }
-  return { createUser, me, createInvitation, pair, getUser, getContact, publicUser, state, persist };
+  return { createUser, me, createInvitation, pair, getUser, getContact,
+    getConversationMembers, conversationIdFor, publicUser, state, persist };
 }
 
 module.exports = { createProductStore };

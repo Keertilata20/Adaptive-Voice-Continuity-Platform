@@ -10,6 +10,7 @@ const path = require('path');
 const WebSocket = require('ws');
 const crypto = require('crypto');
 const { createProductStore } = require('./product');
+const { createVoiceStore } = require('./voice-store');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const CLIENT_DIR = path.join(__dirname, '..', 'client');
@@ -21,6 +22,8 @@ const ALLOWED_AUDIO_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'];
 const product = createProductStore(process.env.AVCP_DATA_FILE || path.join(__dirname, 'data.json'));
 const productSockets = new Map();
 const calls = new Map();
+const voiceDirectory = process.env.AVCP_VOICE_DIR || path.join(__dirname, 'voice-messages');
+const voiceStore = createVoiceStore(path.join(voiceDirectory, 'index.json'), voiceDirectory);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -43,6 +46,19 @@ function readJson(req) {
     let body = '';
     req.on('data', chunk => { body += chunk; if (body.length > 16 * 1024) reject(new Error('Request too large')); });
     req.on('end', () => { try { resolve(body ? JSON.parse(body) : {}); } catch (_) { reject(new Error('Invalid JSON')); } });
+    req.on('error', reject);
+  });
+}
+
+function readRaw(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > maxBytes) { const error = new Error('Voice message exceeds the 192 KiB limit.'); error.statusCode = 413; reject(error); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -88,7 +104,7 @@ async function handleApi(req, res, pathname) {
       if (!productSockets.has(contact.id)) return jsonResponse(res, 409, { error: 'This contact is offline. Calls are available while both apps are open.' });
       const active = Array.from(calls.values()).find(c => ['ringing', 'connecting', 'active'].includes(c.status) && (c.callerId === caller.id || c.recipientId === caller.id || c.callerId === contact.id || c.recipientId === contact.id));
       if (active) return jsonResponse(res, 409, { error: 'One of you is already in a call.' });
-      const call = { id: crypto.randomBytes(16).toString('hex'), room: crypto.randomBytes(24).toString('hex'), callerId: caller.id, recipientId: contact.id, status: 'ringing', createdAt: Date.now() };
+      const call = { id: crypto.randomBytes(16).toString('hex'), room: crypto.randomBytes(24).toString('hex'), conversationId: product.conversationIdFor(caller.id, contact.id), callerId: caller.id, recipientId: contact.id, callerContinuity: body.continuityEnabled === true, recipientContinuity: false, status: 'ringing', createdAt: Date.now() };
       calls.set(call.id, call);
       const recipientSocket = productSockets.get(contact.id);
       sendJson(recipientSocket, { type: 'call-incoming', call: Object.assign({}, call, { room: undefined }), caller: product.publicUser(caller) });
@@ -104,11 +120,63 @@ async function handleApi(req, res, pathname) {
         sendJson(socketForUser(call.callerId), { type: 'call-ended', callId: call.id, reason: 'connection-failed' });
         sendJson(socketForUser(call.recipientId), { type: 'call-ended', callId: call.id, reason: 'connection-failed' });
       }, 90000).unref();
-      return jsonResponse(res, 201, { call: { id: call.id, room: call.room, status: call.status, contact: product.publicUser(contact) } });
+      return jsonResponse(res, 201, { call: { id: call.id, room: call.room, conversationId: call.conversationId, continuityEnabled: call.callerContinuity, status: call.status, contact: product.publicUser(contact) } });
+    }
+    const inboxMatch = /^\/api\/voice\/(inbox|outbox)$/.exec(pathname);
+    if (req.method === 'GET' && inboxMatch) {
+      const role = inboxMatch[1] === 'inbox' ? 'inbox' : 'outbox';
+      const messages = voiceStore.listFor(product.getUser(token).id, role).map(message => {
+        const other = product.state.users[role === 'inbox' ? message.senderId : message.recipientId];
+        return Object.assign(message, { otherUser: product.publicUser(other) });
+      });
+      return jsonResponse(res, 200, { messages });
+    }
+    const conversationVoice = /^\/api\/conversations\/([a-f0-9]{64})\/voice$/.exec(pathname);
+    if (req.method === 'POST' && conversationVoice) {
+      const sender = product.getUser(token), members = product.getConversationMembers(sender, conversationVoice[1]);
+      if (!members) return jsonResponse(res, 403, { error: 'This device is not paired in that conversation.' });
+      const id = req.headers['x-avcp-message-id'];
+      const seq = Number(req.headers['x-avcp-seq']);
+      const durationMs = Number(req.headers['x-avcp-duration-ms']);
+      const createdAt = Number(req.headers['x-avcp-created-at']);
+      const mimeType = String(req.headers['x-avcp-mime-type'] || '');
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || !Number.isInteger(seq) || seq < 1 ||
+          !Number.isFinite(durationMs) || durationMs <= 0 || durationMs > 10000 ||
+          !['audio/webm', 'audio/ogg', 'audio/mp4'].some(type => mimeType === type || mimeType.indexOf(type + ';') === 0)) {
+        return jsonResponse(res, 400, { error: 'Invalid voice-message metadata.' });
+      }
+      const bytes = await readRaw(req, voiceStore.maxBytes);
+      const receiver = members[0].id === sender.id ? members[1] : members[0];
+      const stored = voiceStore.put({ id, conversationId: conversationVoice[1], senderId: sender.id,
+        recipientId: receiver.id, seq, durationMs, mimeType, createdAt }, bytes);
+      const message = Object.assign({}, stored.message, { otherUser: product.publicUser(receiver) });
+      sendJson(socketForUser(receiver.id), { type: 'voice-available', message });
+      sendJson(socketForUser(sender.id), { type: 'voice-status', message: stored.message });
+      return jsonResponse(res, stored.duplicate ? 200 : 201, { message: stored.message, duplicate: stored.duplicate, retentionMs: voiceStore.retentionMs });
+    }
+    const audioMatch = /^\/api\/voice\/messages\/([a-zA-Z0-9_-]{1,128})\/audio$/.exec(pathname);
+    const deliveredMatch = /^\/api\/voice\/messages\/([a-zA-Z0-9_-]{1,128})\/delivered$/.exec(pathname);
+    const deleteMatch = /^\/api\/voice\/messages\/([a-zA-Z0-9_-]{1,128})$/.exec(pathname);
+    if (req.method === 'GET' && audioMatch) {
+      const message = voiceStore.get(audioMatch[1]), user = product.getUser(token);
+      if (!message || (message.senderId !== user.id && message.recipientId !== user.id)) return jsonResponse(res, 404, { error: 'Voice message not found.' });
+      const audioPath = voiceStore.getAudioPath(message.id);
+      res.writeHead(200, { 'Content-Type': message.mimeType, 'Content-Length': message.size, 'Cache-Control': 'private, no-store' });
+      fs.createReadStream(audioPath).pipe(res); return;
+    }
+    if (req.method === 'POST' && deliveredMatch) {
+      const delivered = voiceStore.markDelivered(deliveredMatch[1], product.getUser(token).id);
+      if (!delivered) return jsonResponse(res, 404, { error: 'Voice message not found for this recipient.' });
+      sendJson(socketForUser(delivered.senderId), { type: 'voice-status', message: delivered });
+      return jsonResponse(res, 200, { message: delivered });
+    }
+    if (req.method === 'DELETE' && deleteMatch) {
+      if (!voiceStore.remove(deleteMatch[1], product.getUser(token).id)) return jsonResponse(res, 404, { error: 'Voice message not found.' });
+      return jsonResponse(res, 200, { ok: true });
     }
     return jsonResponse(res, 404, { error: 'Not found' });
   } catch (err) {
-    return jsonResponse(res, 400, { error: err.message || 'Request failed.' });
+    return jsonResponse(res, err.statusCode || 400, { error: err.message || 'Request failed.' });
   }
 }
 
@@ -282,8 +350,13 @@ function handleProductMessage(ws, msg) {
     if (!call || (ws.userId !== call.callerId && ws.userId !== call.recipientId)) return;
     if (msg.type === 'call-accept' && ws.userId === call.recipientId && call.status === 'ringing') {
       call.status = 'connecting';
-      sendJson(socketForUser(call.callerId), { type: 'call-accepted', call: { id: call.id, status: call.status } });
-      sendJson(ws, { type: 'call-accepted-local', call: { id: call.id, status: call.status, room: call.room } });
+      call.recipientContinuity = msg.continuityEnabled === true;
+      sendJson(socketForUser(call.callerId), { type: 'call-accepted', call: { id: call.id,
+        status: call.status, conversationId: call.conversationId,
+        callerContinuity: call.callerContinuity, recipientContinuity: call.recipientContinuity } });
+      sendJson(ws, { type: 'call-accepted-local', call: { id: call.id, status: call.status,
+        room: call.room, conversationId: call.conversationId,
+        callerContinuity: call.callerContinuity, recipientContinuity: call.recipientContinuity } });
     } else if (msg.type === 'call-reject' && ws.userId === call.recipientId && call.status === 'ringing') {
       const reason = msg.reason === 'busy' ? 'busy' : 'rejected';
       call.status = reason;
