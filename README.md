@@ -31,8 +31,8 @@ The central research contribution is the implementation and comparison of plugga
 | Unified conversation thread and delivery state | Not implemented yet |
 | Controlled network degradation testing | WebRTC shaped observations exist; manual transfer under DevTools 10% loss and 200 ms profiles succeeded, but profile effect on the WebSocket transfer path is unverified; controlled transfer impairment testing remains pending |
 | Comparative policy evaluation | Nine paired P1/P2/P3 browser-run exports are documented with per-export timings; descriptive evidence only, with no statistical superiority claim |
-| Foreground product experience | Product home, persistent guest profile, expiring/revocable pairing codes, contacts/presence, call history, incoming/outgoing call flow, active-call mute and microphone selection are implemented around the existing WebRTC client |
-| Product call coordination | Authenticated WebSocket presence and server-coordinated ringing/accept/reject/busy/cancel/missed/end lifecycle are implemented; calls require both apps open |
+| Foreground product experience | Product home, persistent guest profile, expiring/revocable pairing codes, contacts/presence, call history, incoming/outgoing call flow, active-call mute and microphone selection are implemented around the existing WebRTC client; foreground one-to-one calls were verified on a laptop and Android phone on 2026-11-18 |
+| Product call coordination | Authenticated WebSocket presence and server-coordinated ringing/accept/reject/busy/cancel/missed/end lifecycle are implemented and verified on two physical devices; calls require both apps open |
 | Product service persistence | Guest identities, pair relationships, and invitations persist in a local JSON store; call state and presence remain in memory |
 | PWA shell | Install manifest, app icon, and cached foreground shell are added; offline calling is not supported |
 
@@ -69,10 +69,12 @@ Adaptive-Voice-Continuity-Platform/
         p3-trend.js     Robust trend-based adaptive policy
     server/
       server.js        Static HTTP server, signaling relay, and transient voice-chunk relay
+      product.js       Guest identity, pairing, and invitation persistence
     docs/
       phase1-handoff.txt
       phase2a-design.txt
       phase2a-addendum.txt
+      foreground-calling-milestone-2026-11-18.md
 ```
 
 `phase1-handoff.txt` records the original baseline and device test notes. The Phase 2 design notes describe decisions and planned work; where the addendum differs from the design note, the addendum takes precedence. This README summarizes the current code state and is intended to be kept current as implementation progresses.
@@ -122,6 +124,8 @@ Select a policy with the `policy` query parameter, for example `?policy=p2-dam` 
 - Keep simulated runs clearly identified and separate from real-network measurements.
 
 ## Project documents
+
+- [Foreground calling milestone report — 2026-11-18](voice-continuity/docs/foreground-calling-milestone-2026-11-18.md) — laptop and Android real-device verification and remaining product work.
 
 - [Phase 1 handoff](voice-continuity/docs/phase1-handoff.txt) — baseline implementation, test record, run instructions, and known constraints.
 - [Phase 2a design](voice-continuity/docs/phase2a-design.txt) — architecture and early design decisions.
