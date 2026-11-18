@@ -17,6 +17,7 @@ const CLIENT_DIR = path.join(__dirname, '..', 'client');
 const MAX_PEERS = 2;
 const RELAY_TYPES = ['offer', 'answer', 'candidate', 'mode'];
 const HEARTBEAT_MS = 25000;
+const RECONNECT_GRACE_MS = Math.max(1000, Number(process.env.AVCP_RECONNECT_GRACE_MS) || 30000);
 const MAX_VOICE_BYTES = 192 * 1024;
 const ALLOWED_AUDIO_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'];
 const product = createProductStore(process.env.AVCP_DATA_FILE || path.join(__dirname, 'data.json'));
@@ -24,6 +25,120 @@ const productSockets = new Map();
 const calls = new Map();
 const voiceDirectory = process.env.AVCP_VOICE_DIR || path.join(__dirname, 'voice-messages');
 const voiceStore = createVoiceStore(path.join(voiceDirectory, 'index.json'), voiceDirectory);
+
+function isRecoverableCall(call) {
+  return !!call && ['ringing', 'connecting', 'active', 'reconnecting'].includes(call.status);
+}
+
+function expireCallIfDue(call) {
+  if (!isRecoverableCall(call)) return !isRecoverableCall(call);
+  const now = Date.now();
+  if (Array.from(call.reconnectDeadlines.values()).some(deadline => deadline <= now)) {
+    endCall(call, 'reconnect-timeout');
+    return true;
+  }
+  return false;
+}
+
+function callView(call, userId) {
+  const peerId = userId === call.callerId ? call.recipientId : call.callerId;
+  const peer = product.state.users[peerId];
+  return { id: call.id, room: call.room, conversationId: call.conversationId,
+    callerId: call.callerId, recipientId: call.recipientId,
+    role: userId === call.callerId ? 'caller' : 'recipient', peer: product.publicUser(peer),
+    callerContinuity: call.callerContinuity, recipientContinuity: call.recipientContinuity,
+    continuityEnabled: call.callerContinuity === true && call.recipientContinuity === true,
+    status: call.status, createdAt: call.createdAt, startedAt: call.startedAt || null,
+    serverNow: Date.now(), reconnectGraceMs: RECONNECT_GRACE_MS };
+}
+
+function activeCallFor(userId) {
+  for (const call of calls.values()) {
+    expireCallIfDue(call);
+    if (isRecoverableCall(call) && (call.callerId === userId || call.recipientId === userId)) return call;
+  }
+  return null;
+}
+
+function clearCallTimers(call) {
+  clearTimeout(call.ringTimer);
+  clearTimeout(call.connectTimer);
+  clearTimeout(call.reconnectTimer);
+  call.ringTimer = call.connectTimer = call.reconnectTimer = null;
+}
+
+function endCall(call, reason) {
+  if (!call || !isRecoverableCall(call)) return false;
+  clearCallTimers(call);
+  const terminalStatus = ['missed', 'rejected', 'busy', 'cancelled'].includes(reason) ? reason : 'ended';
+  call.status = terminalStatus;
+  call.endedAt = Date.now();
+  const event = { type: 'call-ended', callId: call.id, reason: reason || 'ended' };
+  sendJson(socketForUser(call.callerId), event);
+  sendJson(socketForUser(call.recipientId), event);
+  const roomPeers = rooms.get(call.room) || [];
+  roomPeers.slice().forEach(function (peer) {
+    sendJson(peer, event);
+    leaveRoom(peer);
+    try { peer.close(1000, 'Call ended'); } catch (_) {}
+  });
+  call.participantSockets.clear();
+  calls.delete(call.id);
+  return true;
+}
+
+function armReconnectExpiry(call) {
+  clearTimeout(call.reconnectTimer);
+  const deadlines = Array.from(call.reconnectDeadlines.values());
+  if (!deadlines.length) { call.reconnectTimer = null; return; }
+  const deadline = Math.min.apply(Math, deadlines);
+  call.reconnectTimer = setTimeout(function () {
+    if (!calls.has(call.id) || !isRecoverableCall(call)) return;
+    const expired = Array.from(call.reconnectDeadlines.entries()).some(function (entry) { return entry[1] <= Date.now(); });
+    if (expired) endCall(call, 'reconnect-timeout');
+    else armReconnectExpiry(call);
+  }, Math.max(0, deadline - Date.now()));
+  call.reconnectTimer.unref();
+}
+
+function markCallParticipantDisconnected(ws) {
+  const call = calls.get(ws.productCallId);
+  if (!call || call.participantSockets.get(ws.userId) !== ws || !isRecoverableCall(call)) return;
+  call.participantSockets.delete(ws.userId);
+  call.liveParticipants.clear();
+  call.status = 'reconnecting';
+  const deadline = Date.now() + RECONNECT_GRACE_MS;
+  call.reconnectDeadlines.set(ws.userId, deadline);
+  armReconnectExpiry(call);
+  const peerId = ws.userId === call.callerId ? call.recipientId : call.callerId;
+  sendJson(socketForUser(peerId), { type: 'call-reconnecting', callId: call.id,
+    reconnectUntil: deadline, startedAt: call.startedAt || null, serverNow: Date.now() });
+}
+
+function joinProductCall(ws, call) {
+  const userId = ws.userId;
+  const deadline = call.reconnectDeadlines.get(userId);
+  if (expireCallIfDue(call) || (deadline && deadline <= Date.now())) {
+    if (calls.has(call.id)) endCall(call, 'reconnect-timeout');
+    sendJson(ws, { type: 'error', message: 'The call reconnect window expired.' });
+    return;
+  }
+  const previous = call.participantSockets.get(userId);
+  if (previous && previous !== ws) {
+    call.liveParticipants.clear();
+    call.status = 'reconnecting';
+    call.reconnectDeadlines.set(userId, deadline || (Date.now() + RECONNECT_GRACE_MS));
+    if (previous.room) leaveRoom(previous);
+    previous.productCallId = null;
+    try { previous.close(4001, 'Call session replaced'); } catch (_) {}
+  }
+  call.participantSockets.set(userId, ws);
+  armReconnectExpiry(call);
+  ws.productCallId = call.id;
+  ws.callId = call.id;
+  joinRoom(ws, call.room);
+  sendJson(ws, { type: 'call-session', call: callView(call, userId) });
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -83,6 +198,10 @@ async function handleApi(req, res, pathname) {
     const token = bearer(req);
     if (!token || !product.getUser(token)) return jsonResponse(res, 401, { error: 'Device identity is not authorized.' });
     if (req.method === 'GET' && pathname === '/api/me') return jsonResponse(res, 200, product.me(token));
+    if (req.method === 'GET' && pathname === '/api/calls/active') {
+      const user = product.getUser(token), call = activeCallFor(user.id);
+      return jsonResponse(res, 200, { call: call ? callView(call, user.id) : null });
+    }
     if (req.method === 'POST' && pathname === '/api/invitations') return jsonResponse(res, 201, product.createInvitation(token));
     if (req.method === 'DELETE' && pathname.indexOf('/api/invitations/') === 0) {
       const code = decodeURIComponent(pathname.slice('/api/invitations/'.length));
@@ -102,24 +221,17 @@ async function handleApi(req, res, pathname) {
       const contact = product.getContact(caller, body.contactId);
       if (!contact) return jsonResponse(res, 403, { error: 'Pair with this person before calling.' });
       if (!productSockets.has(contact.id)) return jsonResponse(res, 409, { error: 'This contact is offline. Calls are available while both apps are open.' });
-      const active = Array.from(calls.values()).find(c => ['ringing', 'connecting', 'active'].includes(c.status) && (c.callerId === caller.id || c.recipientId === caller.id || c.callerId === contact.id || c.recipientId === contact.id));
+      const active = Array.from(calls.values()).find(c => !expireCallIfDue(c) && isRecoverableCall(c) && (c.callerId === caller.id || c.recipientId === caller.id || c.callerId === contact.id || c.recipientId === contact.id));
       if (active) return jsonResponse(res, 409, { error: 'One of you is already in a call.' });
-      const call = { id: crypto.randomBytes(16).toString('hex'), room: crypto.randomBytes(24).toString('hex'), conversationId: product.conversationIdFor(caller.id, contact.id), callerId: caller.id, recipientId: contact.id, callerContinuity: body.continuityEnabled === true, recipientContinuity: false, status: 'ringing', createdAt: Date.now() };
+      const call = { id: crypto.randomBytes(16).toString('hex'), room: crypto.randomBytes(24).toString('hex'), conversationId: product.conversationIdFor(caller.id, contact.id), callerId: caller.id, recipientId: contact.id, callerContinuity: body.continuityEnabled === true, recipientContinuity: false, status: 'ringing', createdAt: Date.now(), startedAt: null,
+        participantSockets: new Map(), reconnectDeadlines: new Map(), liveParticipants: new Set(), ringTimer: null, connectTimer: null, reconnectTimer: null };
       calls.set(call.id, call);
       const recipientSocket = productSockets.get(contact.id);
-      sendJson(recipientSocket, { type: 'call-incoming', call: Object.assign({}, call, { room: undefined }), caller: product.publicUser(caller) });
-      setTimeout(() => {
-        if (call.status !== 'ringing') return;
-        call.status = 'missed';
-        sendJson(socketForUser(call.callerId), { type: 'call-ended', callId: call.id, reason: 'missed' });
-        sendJson(socketForUser(call.recipientId), { type: 'call-ended', callId: call.id, reason: 'missed' });
-      }, 30000).unref();
-      setTimeout(() => {
-        if (call.status !== 'connecting') return;
-        call.status = 'ended';
-        sendJson(socketForUser(call.callerId), { type: 'call-ended', callId: call.id, reason: 'connection-failed' });
-        sendJson(socketForUser(call.recipientId), { type: 'call-ended', callId: call.id, reason: 'connection-failed' });
-      }, 90000).unref();
+      sendJson(recipientSocket, { type: 'call-incoming', call: { id: call.id, status: call.status,
+        conversationId: call.conversationId, callerContinuity: call.callerContinuity,
+        recipientContinuity: false }, caller: product.publicUser(caller) });
+      call.ringTimer = setTimeout(() => { if (call.status === 'ringing') endCall(call, 'missed'); }, 30000).unref();
+      call.connectTimer = setTimeout(() => { if (call.status === 'connecting') endCall(call, 'connection-failed'); }, 90000).unref();
       return jsonResponse(res, 201, { call: { id: call.id, room: call.room, conversationId: call.conversationId, continuityEnabled: call.callerContinuity, status: call.status, contact: product.publicUser(contact) } });
     }
     const inboxMatch = /^\/api\/voice\/(inbox|outbox)$/.exec(pathname);
@@ -341,7 +453,18 @@ function handleProductMessage(ws, msg) {
   if (!ws.userId) return;
   if (msg.type === 'call-live') {
     const call = calls.get(String(msg.callId || ''));
-    if (call && call.status === 'connecting' && (ws.userId === call.callerId || ws.userId === call.recipientId)) call.status = 'active';
+    if (!call || expireCallIfDue(call) || !isRecoverableCall(call) || (ws.userId !== call.callerId && ws.userId !== call.recipientId)) return;
+    if (call.participantSockets.get(ws.userId) !== ws) return;
+    if (!call.startedAt) call.startedAt = Date.now();
+    call.liveParticipants.add(ws.userId);
+    call.reconnectDeadlines.delete(ws.userId);
+    armReconnectExpiry(call);
+    call.status = call.participantSockets.size === 2 && call.liveParticipants.size === 2 ? 'active' :
+      (call.reconnectDeadlines.size ? 'reconnecting' : 'connecting');
+    const state = { type: 'call-live-state', callId: call.id, status: call.status,
+      startedAt: call.startedAt, serverNow: Date.now() };
+    sendJson(socketForUser(call.callerId), state);
+    sendJson(socketForUser(call.recipientId), state);
     return;
   }
   if (msg.type === 'contact-added') return;
@@ -349,6 +472,7 @@ function handleProductMessage(ws, msg) {
     const call = calls.get(String(msg.callId || ''));
     if (!call || (ws.userId !== call.callerId && ws.userId !== call.recipientId)) return;
     if (msg.type === 'call-accept' && ws.userId === call.recipientId && call.status === 'ringing') {
+      clearTimeout(call.ringTimer); call.ringTimer = null;
       call.status = 'connecting';
       call.recipientContinuity = msg.continuityEnabled === true;
       sendJson(socketForUser(call.callerId), { type: 'call-accepted', call: { id: call.id,
@@ -359,29 +483,20 @@ function handleProductMessage(ws, msg) {
         callerContinuity: call.callerContinuity, recipientContinuity: call.recipientContinuity } });
     } else if (msg.type === 'call-reject' && ws.userId === call.recipientId && call.status === 'ringing') {
       const reason = msg.reason === 'busy' ? 'busy' : 'rejected';
-      call.status = reason;
-      sendJson(socketForUser(call.callerId), { type: 'call-ended', callId: call.id, reason });
-      sendJson(ws, { type: 'call-ended', callId: call.id, reason });
+      endCall(call, reason);
     } else if (msg.type === 'call-end') {
-      call.status = 'ended';
-      const peerId = ws.userId === call.callerId ? call.recipientId : call.callerId;
-      sendJson(socketForUser(peerId), { type: 'call-ended', callId: call.id, reason: msg.reason || 'ended' });
-      sendJson(ws, { type: 'call-ended', callId: call.id, reason: msg.reason || 'ended' });
-      const roomPeers = rooms.get(call.room) || [];
-      roomPeers.slice().forEach(p => { if (p !== ws) sendJson(p, { type: 'peer-left' }); });
+      endCall(call, msg.reason || 'ended');
     }
     return;
   }
   if (msg.type === 'join') {
     const call = calls.get(String(msg.callId || ''));
-    if (!call || call.room !== msg.room || call.status !== 'connecting' ||
+    if (!call || call.room !== msg.room || !isRecoverableCall(call) ||
         (ws.userId !== call.callerId && ws.userId !== call.recipientId)) {
       sendJson(ws, { type: 'error', message: 'This call is no longer available.' });
       return;
     }
-    ws.productCallId = call.id;
-    ws.callId = call.id;
-    joinRoom(ws, call.room);
+    joinProductCall(ws, call);
     return;
   }
 }
@@ -440,6 +555,7 @@ wss.on('connection', function (ws) {
 
   ws.on('close', function () {
     leaveRoom(ws);
+    markCallParticipantDisconnected(ws);
     if (ws.userId && productSockets.get(ws.userId) === ws) { productSockets.delete(ws.userId); sendPresence(ws.userId, false); }
   });
   ws.on('error', function (err) { console.log('WebSocket error: ' + err.message); });

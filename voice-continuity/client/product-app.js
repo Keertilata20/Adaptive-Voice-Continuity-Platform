@@ -112,6 +112,56 @@
   function setOnline(ok) {
     $('connectionDot').classList.toggle('online', ok); $('connectionLabel').textContent = ok ? 'Ready to call' : 'Reconnecting…'; renderSelected();
   }
+  function updateCallStatus() {
+    if (!active) return;
+    var elapsedMs = active.startedAt ? Math.max(0, Date.now() + (active.serverClockOffset || 0) - active.startedAt) : 0;
+    if (!active.mediaConnected) {
+      $('activeStatus').textContent = active.startedAt ? 'Reconnecting · ' + durationLabel(elapsedMs) : 'Connecting…';
+      $('productCallState').textContent = active.startedAt ? 'Reconnecting media to the existing call…' : 'Connecting your live voice call…';
+    } else if (active.serverStatus === 'active' && active.startedAt) {
+      $('activeStatus').textContent = 'Live · ' + durationLabel(elapsedMs);
+      $('productCallState').textContent = 'Live conversation';
+    } else {
+      $('activeStatus').textContent = 'Connecting media…';
+      $('productCallState').textContent = 'Media connected locally; waiting for both participants to be ready.';
+    }
+  }
+  function restoreActiveCall(call) {
+    if (!call || active || incoming) return;
+    var person = Object.assign({}, call.peer, { conversationId: call.conversationId });
+    selected = contacts.find(function (contact) { return contact.id === person.id; }) || person;
+    renderContacts();
+    if (call.status === 'ringing' && call.role === 'recipient') {
+      incoming = { call: call, person: person };
+      $('incomingContinuityConsent').checked = false;
+      $('acceptBtn').disabled = false;
+      $('incomingTitle').textContent = person.displayName + ' is calling';
+      $('incomingAvatar').textContent = initials(person.displayName);
+      $('incomingOverlay').classList.add('show');
+      toast('Restored the incoming call invitation.');
+      return;
+    }
+    active = { id: call.id, room: call.room, conversationId: call.conversationId,
+      startedAt: call.startedAt || null, serverStatus: call.status,
+      serverClockOffset: Number.isFinite(call.serverNow) ? call.serverNow - Date.now() : 0,
+      localContinuity: call.role === 'caller' ? call.callerContinuity === true : call.recipientContinuity === true,
+      continuityEnabled: call.continuityEnabled === true,
+      mediaConnected: false, person: person };
+    if (call.status === 'ringing') {
+      $('activeName').textContent = person.displayName; $('callAvatar').textContent = initials(person.displayName);
+      $('activeStatus').textContent = 'Ringing…'; $('callbar').classList.add('show');
+      $('callSummary').hidden = true; $('homeWelcome').hidden = true;
+      $('productCallState').textContent = 'Restored the existing call invitation.';
+      return;
+    }
+    beginMedia(call.id, call.room, person, call.conversationId, call.continuityEnabled === true,
+      call.startedAt, true, call.status);
+    toast('Reconnecting to your existing call.');
+  }
+  function recoverActiveCall() {
+    request('/api/calls/active').then(function (data) { if (data.call) restoreActiveCall(data.call); })
+      .catch(function (error) { toast('Could not check for an existing call: ' + error.message); });
+  }
   function connectLobby() {
     clearTimeout(reconnectTimer);
     if (socket && socket.readyState < WebSocket.CLOSING) { socket.onclose = null; socket.close(); }
@@ -142,6 +192,15 @@
       } else if (msg.type === 'call-ended') {
         if (incoming && incoming.call.id === msg.callId) { $('incomingOverlay').classList.remove('show'); addHistory(incoming.person.displayName, ['rejected', 'busy', 'cancelled'].includes(msg.reason) ? msg.reason : 'missed'); incoming = null; }
         if (active && active.id === msg.callId) endProductCall(msg.reason || 'ended', true);
+      } else if (msg.type === 'call-live-state' && active && active.id === msg.callId) {
+        active.serverStatus = msg.status;
+        active.startedAt = msg.startedAt || active.startedAt;
+        if (Number.isFinite(msg.serverNow)) active.serverClockOffset = msg.serverNow - Date.now();
+        updateCallStatus();
+      } else if (msg.type === 'call-reconnecting' && active && active.id === msg.callId) {
+        active.serverStatus = 'reconnecting'; active.mediaConnected = false;
+        if (Number.isFinite(msg.serverNow)) active.serverClockOffset = msg.serverNow - Date.now();
+        updateCallStatus();
       } else if (msg.type === 'voice-available' || msg.type === 'voice-status') {
         if (delivery) delivery.sync();
       }
@@ -149,18 +208,24 @@
     socket.onclose = function () { setOnline(false); reconnectTimer = setTimeout(connectLobby, 1800); };
     socket.onerror = function () { setOnline(false); };
   }
-  function beginMedia(id, room, person, conversationId, continuityEnabled) {
+  function beginMedia(id, room, person, conversationId, continuityEnabled, startedAt, reconnecting, serverStatus) {
     if (active && active.id !== id) return;
-    active = { id: id, room: room, person: person, conversationId: conversationId,
-      localContinuity: $('continuityConsent').checked, continuityEnabled: !!continuityEnabled };
-    AVC.productCall = { id: id, room: room, conversationId: conversationId, continuityEnabled: !!continuityEnabled, continuityReady: deliveryReady };
+    var current = active && active.id === id ? active : {};
+    active = Object.assign(current, { id: id, room: room, person: person, conversationId: conversationId,
+      startedAt: startedAt || current.startedAt || null,
+      serverStatus: serverStatus || (reconnecting ? 'reconnecting' : 'connecting'), mediaConnected: false,
+      localContinuity: current.localContinuity === true || !!continuityEnabled, continuityEnabled: !!continuityEnabled });
+    AVC.productCall = { id: id, room: room, conversationId: conversationId, startedAt: active.startedAt,
+      continuityEnabled: !!continuityEnabled, continuityReady: deliveryReady };
     AVC.continuityEnabled = !!continuityEnabled;
     AVC.productPeerName = person.displayName;
     $('room').value = room; $('activeName').textContent = person.displayName; $('callAvatar').textContent = initials(person.displayName);
-    $('activeStatus').textContent = 'Requesting microphone…'; $('callbar').classList.add('show'); $('callSummary').hidden = true; $('homeWelcome').hidden = true;
+    $('activeStatus').textContent = reconnecting ? 'Reconnecting…' : 'Requesting microphone…'; $('callbar').classList.add('show'); $('callSummary').hidden = true; $('homeWelcome').hidden = true;
     $('muteBtn').disabled = false; $('muteBtn').textContent = 'Mute'; $('productCallState').textContent = 'Connecting your live voice call…';
-    $('callLocalMode').textContent = 'You → ' + person.displayName + ': LIVE'; $('callPeerMode').textContent = person.displayName + ' → you: LIVE';
+    $('callLocalMode').textContent = 'You → ' + person.displayName + ': ' + (reconnecting ? 'Reconnecting' : 'Connecting'); $('callPeerMode').textContent = person.displayName + ' → you: ' + (reconnecting ? 'Reconnecting' : 'Connecting');
     $('recordingLive').classList.remove('show');
+    clearInterval(durationTimer);
+    durationTimer = setInterval(updateCallStatus, 1000);
     $('joinBtn').click();
   }
   function endProductCall(reason, remote) {
@@ -209,6 +274,7 @@
       $('identityLabel').textContent = data.user.displayName + ' · guest';
       AVC.productUserName = data.user.displayName;
       contacts = data.contacts || []; renderContacts(); renderSelected(); connectLobby();
+      recoverActiveCall();
       $('identityLabel').title = 'Click to change your display name'; $('identityLabel').style.cursor = 'pointer';
       startVoiceDelivery();
     }).catch(function (err) { toast(err.message); });
@@ -231,15 +297,25 @@
   $('hangupBtn').addEventListener('click', function () { if (!suppressNextHangup && active) endProductCall('ended', false); suppressNextHangup = false; });
   window.addEventListener('avc:status', function (event) {
     if (!active) return; var text = event.detail;
-    $('activeStatus').textContent = text;
     if (text === 'Live call connected') {
-      callStarted = Date.now(); $('muteBtn').disabled = false; $('productCallState').textContent = 'Live conversation'; loadMicrophones();
-      if (active && socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'call-live', callId: active.id }));
-      clearInterval(durationTimer); durationTimer = setInterval(function () { if (callStarted) $('activeStatus').textContent = 'Live · ' + durationLabel(Date.now() - callStarted); }, 1000);
+      active.mediaConnected = true; $('muteBtn').disabled = false; loadMicrophones();
+      updateCallStatus();
     }
-    else if (text === 'Connecting...') $('productCallState').textContent = 'Connecting your live voice call…';
-    else if (text === 'Microphone unavailable' || text === 'Microphone API unavailable') { toast('Allow microphone access and use a secure HTTPS connection to call.'); endProductCall('failed', false); }
-    else $('productCallState').textContent = text;
+    else if (text === 'Connecting...' || text === 'Waiting for the other peer...' || text === 'Peer present, waiting for offer...') {
+      active.mediaConnected = false; $('activeStatus').textContent = active.startedAt ? 'Reconnecting · ' + durationLabel(Date.now() - active.startedAt) : 'Connecting…';
+      $('productCallState').textContent = active.startedAt ? 'Reconnecting media to the existing call…' : 'Connecting your live voice call…';
+      $('callLocalMode').textContent = 'You → ' + active.person.displayName + ': Connecting';
+      $('callPeerMode').textContent = active.person.displayName + ' → you: Connecting';
+    } else if (text === 'Disconnected' || text === 'Connection failed' || text.indexOf('Peer disconnected') === 0) {
+      active.mediaConnected = false; $('activeStatus').textContent = active.startedAt ? 'Reconnecting · ' + durationLabel(Date.now() - active.startedAt) : 'Reconnecting…';
+      $('productCallState').textContent = 'Media is unavailable. AVCP is waiting for the existing call to reconnect.';
+      $('callLocalMode').textContent = 'You → ' + active.person.displayName + ': Reconnecting';
+      $('callPeerMode').textContent = active.person.displayName + ' → you: Reconnecting';
+    } else if (text === 'Microphone unavailable' || text === 'Microphone API unavailable') {
+      active.mediaConnected = false; $('activeStatus').textContent = 'Reconnecting…';
+      $('productCallState').textContent = 'Microphone unavailable. Allow microphone access, then refresh within the reconnect window to rejoin this call.';
+      toast('Allow microphone access and refresh to rejoin the existing call.');
+    } else $('activeStatus').textContent = text;
   });
   window.addEventListener('avc:mode-state', function (event) {
     if (!active || !event.detail) return;

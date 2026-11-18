@@ -142,7 +142,7 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   callSocketA.send(JSON.stringify({ type: 'offer', sdp: { type: 'offer', sdp: 'test-description' } }));
   assert.equal((await offerReceived).sdp.sdp, 'test-description');
 
-  socketB.send(JSON.stringify({ type: 'call-live', callId: callResult.data.call.id }));
+  callSocketB.send(JSON.stringify({ type: 'call-live', callId: callResult.data.call.id }));
   const busy = await api('/api/calls', tokenA, 'POST', { contactId: b.data.user.id });
   assert.equal(busy.status, 409);
 

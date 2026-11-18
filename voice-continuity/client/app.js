@@ -1255,6 +1255,9 @@
       if (conn.connectionState === 'connected') {
         clearTimeout(iceStallTimer);
         setStatus('Live call connected');
+        if (AVC.productCall && AVC.productCall.id) {
+          send({ type: 'call-live', callId: AVC.productCall.id });
+        }
         logSelectedPair(conn);
         scheduleAudioCheck(conn);
         startMonitor(conn);
@@ -1379,7 +1382,7 @@
         log('Peer left');
         closePeer();
         updateRecordingControls();
-        setStatus('Peer left. Waiting for the other peer...');
+        setStatus(AVC.productCall ? 'Peer disconnected; reconnecting…' : 'Peer left. Waiting for the other peer...');
         break;
       case 'room-full':
         log('Room is full (max 2 peers)');
