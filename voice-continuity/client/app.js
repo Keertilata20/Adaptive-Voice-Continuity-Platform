@@ -121,8 +121,15 @@
   function startAutomaticRecording() {
     if (!AVC.productCall || AVC.productCall.continuityEnabled !== true || !localStream || !asyncRecorder) return false;
     if (automaticRecording && asyncRecorder.isRecording()) return true;
-    continuityContext = { conversationId: AVC.productCall.conversationId, callId: AVC.productCall.id,
-      senderName: AVC.productUserName || '', recipientName: AVC.productPeerName || '' };
+    try {
+      continuityContext = AVC.continuityContext.fromProductCall(AVC.productCall, {
+        senderName: AVC.productUserName || '', recipientName: AVC.productPeerName || ''
+      });
+    } catch (error) {
+      continuityContext = null;
+      continuityFailure('Automatic recording has no authorized paired conversation context: ' + error.message + '. AVCP is returning to LIVE.');
+      return false;
+    }
     automaticRecording = true;
     if (!asyncRecorder.start(localStream)) {
       automaticRecording = false;
@@ -291,10 +298,18 @@
   }
 
   function handleRecordedChunk(chunk) {
+    if (!chunk || !chunk.blob || !chunk.size || chunk.size !== chunk.blob.size ||
+        !Number.isFinite(chunk.durationMs) || chunk.durationMs <= 0) {
+      log('Ignored an empty or zero-duration recorder chunk.');
+      return Promise.resolve();
+    }
     var durableSave = Promise.resolve();
     if (automaticRecording) {
-      if (!continuityContext || !AVC.productVoiceDelivery) return Promise.reject(new Error('The persistent voice queue is not ready.'));
-      durableSave = AVC.productVoiceDelivery.enqueue(chunk, continuityContext);
+      if (!continuityContext || !AVC.productVoiceDelivery) {
+        durableSave = Promise.reject(new Error('The persistent voice queue or paired conversation context is unavailable.'));
+      } else {
+        durableSave = AVC.productVoiceDelivery.enqueue(chunk, continuityContext);
+      }
     }
     recordTransferEvent('chunk-created', {
       chunkId: chunk.chunkId,
@@ -345,6 +360,15 @@
     sendChunkBtn.type = 'button';
     sendChunkBtn.textContent = 'Send to peer';
     transferStatus.textContent = ' Not sent';
+    if (automaticRecording) {
+      transferStatus.textContent = ' Saving to the persistent voice queue…';
+      durableSave.then(function () {
+        transferStatus.textContent = ' Saved on this device; delivery will retry until accepted.';
+      }, function (error) {
+        transferStatus.textContent = ' Queue save failed. Download this recovery copy now: ' + (error.message || String(error));
+        recordingStatus.textContent = 'Voice queue save failed. The captured audio remains available in Research and diagnostics; download the recovery chunk.';
+      });
+    }
     sendChunkBtn.addEventListener('click', function () {
       sendVoiceChunk(transfer);
     });

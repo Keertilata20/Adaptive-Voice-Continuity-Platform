@@ -34,6 +34,50 @@ test('handoff waits for recorder finalization before restoring the live micropho
   assert.deepEqual(order.slice(-3), ['finalize-started', 'live-track-restored', 'applied-LIVE']);
 });
 
+test('LIVE recovery waits for an ASYNC recorder chunk to persist before restoring the microphone', async () => {
+  const context = { window: {}, AVC: {}, Promise, Blob, Math, setTimeout, clearTimeout };
+  context.window = context;
+  class FakeMediaStream { constructor(tracks) { this.tracks = tracks; } }
+  class FakeMediaRecorder {
+    constructor(stream, options) { this.mimeType = options.mimeType; this.state = 'inactive'; }
+    static isTypeSupported() { return true; }
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob(['durable voice'], { type: this.mimeType }) }); this.onstop(); }
+  }
+  context.MediaStream = context.window.MediaStream = FakeMediaStream;
+  context.MediaRecorder = context.window.MediaRecorder = FakeMediaRecorder;
+  let clock = 1000;
+  context.Date = { now: () => (clock += 1000) };
+  for (const file of ['async-recorder.js', 'handoff.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(clientDir, file), 'utf8'), context, { filename: file });
+  }
+  const order = [];
+  let releaseSave;
+  const save = new Promise(resolve => { releaseSave = resolve; });
+  const recorder = context.AVC.asyncRecorder.create({ chunkMs: 10000,
+    onChunk: () => { order.push('chunk-persist-start'); return save.then(() => order.push('chunk-persisted')); } });
+  const micTrack = { readyState: 'live' };
+  const handoff = context.AVC.handoff.create({
+    beforeApply: (to, from) => to === 'LIVE' && from === 'ASYNC' ? new Promise((resolve, reject) => {
+      recorder.stop(error => error ? reject(error) : resolve());
+    }) : Promise.resolve(),
+    onApplied: mode => {
+      order.push('applied-' + mode);
+      if (mode === 'ASYNC') assert.equal(recorder.start({ getAudioTracks: () => [micTrack] }), true);
+    }
+  });
+  handoff.attach({ sender: { replaceTrack: track => { order.push(track ? 'mic-restored' : 'mic-paused'); return Promise.resolve(); } }, micTrack });
+  await handoff.setPolicyMode('ASYNC', 'real');
+  const recovery = handoff.setPolicyMode('LIVE', 'real');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(handoff.getState().appliedMode, 'ASYNC');
+  assert.equal(order.includes('mic-restored'), false);
+  releaseSave();
+  assert.equal(await recovery, true);
+  assert.ok(order.indexOf('chunk-persisted') < order.indexOf('mic-restored'));
+  assert.equal(handoff.getState().appliedMode, 'LIVE');
+});
+
 test('handoff failure preserves the last applied mode and reports its recovery hook', async () => {
   const failures = [];
   const handoff = loadHandoff({ onFailure: (to, applied, error) => failures.push({ to, applied, error: error.message }) });
@@ -57,8 +101,9 @@ test('MediaRecorder final chunks wait for durable queue acknowledgement before s
   }
   const window = { AVC: {}, MediaRecorder: FakeMediaRecorder, MediaStream: FakeMediaStream,
     crypto: { randomUUID: () => 'recording-stable-id' } };
+  let clock = 1000;
   const context = { window, AVC: window.AVC, MediaRecorder: FakeMediaRecorder,
-    MediaStream: FakeMediaStream, Promise, Blob, Date, Math, setTimeout, clearTimeout };
+    MediaStream: FakeMediaStream, Promise, Blob, Date: { now: () => (clock += 1000) }, Math, setTimeout, clearTimeout };
   vm.runInNewContext(fs.readFileSync(path.join(clientDir, 'async-recorder.js'), 'utf8'), context, { filename: 'async-recorder.js' });
   let saveChunk, stopError = undefined;
   const saved = new Promise(resolve => { saveChunk = resolve; });
@@ -70,6 +115,105 @@ test('MediaRecorder final chunks wait for durable queue acknowledgement before s
   saveChunk(); await stopped;
   assert.equal(stopError, null);
   assert.equal(recorder.isRecording(), false);
+});
+
+test('accepted paired call resolves the same conversation on both peers and queues automatic recording locally', async () => {
+  const context = { window: {}, AVC: {} }; context.window = context;
+  for (const file of ['continuity-context.js', 'voice-delivery.js', 'async-recorder.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(clientDir, file), 'utf8'), context, { filename: file });
+  }
+  const conversationId = 'a'.repeat(64);
+  const callerAccepted = { id: 'call-accepted-1', conversationId, callerContinuity: true, recipientContinuity: true };
+  const recipientAccepted = { id: 'call-accepted-1', conversationId, callerContinuity: true, recipientContinuity: true };
+  const callerContext = context.AVC.continuityContext.fromProductCall(callerAccepted);
+  const recipientContext = context.AVC.continuityContext.fromProductCall(recipientAccepted);
+  assert.equal(callerContext.conversationId, recipientContext.conversationId);
+  assert.equal(callerContext.callId, recipientContext.callId);
+
+  const records = new Map();
+  const store = { putOutbox: async record => records.set(record.id, record),
+    listOutbox: async () => Array.from(records.values()), listInbox: async () => [],
+    getOutbox: async id => records.get(id), deleteOutbox: async id => records.delete(id),
+    putInbox: async () => {}, getInbox: async () => null, deleteInbox: async () => {} };
+  const fetcher = async () => ({ ok: true, status: 201,
+    json: async () => ({ message: { state: 'accepted', acceptedAt: Date.now() } }) });
+  const delivery = context.AVC.voiceDelivery.create({ store, token: 'device', fetch: fetcher });
+  class FakeMediaStream { constructor(tracks) { this.tracks = tracks; } }
+  class FakeMediaRecorder {
+    constructor(stream, options) { this.stream = stream; this.mimeType = options.mimeType; this.state = 'inactive'; }
+    static isTypeSupported() { return true; }
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob(['actual chunk'], { type: this.mimeType }) }); this.onstop(); }
+  }
+  context.window.MediaRecorder = FakeMediaRecorder;
+  context.window.MediaStream = FakeMediaStream;
+  context.MediaRecorder = FakeMediaRecorder;
+  context.MediaStream = FakeMediaStream;
+  context.setTimeout = setTimeout;
+  context.clearTimeout = clearTimeout;
+  context.Blob = Blob;
+  let clock = 1000;
+  context.Date = { now: () => (clock += 1000) };
+  let persisted = null;
+  const recorderEvents = [];
+  const recorder = context.AVC.asyncRecorder.create({ chunkMs: 10000, onChunk: chunk => {
+    persisted = delivery.enqueue(chunk, callerContext);
+    return persisted;
+  }, onEvent: event => recorderEvents.push(event) });
+  assert.equal(recorder.start({ getAudioTracks: () => [{ readyState: 'live' }] }), true, JSON.stringify(recorderEvents));
+  const stopped = new Promise((resolve, reject) => recorder.stop(error => error ? reject(error) : resolve()));
+  await stopped;
+  assert.equal(records.size, 1);
+  await persisted;
+  for (let n = 0; n < 40 && records.values().next().value.state !== 'accepted'; n += 1) await new Promise(resolve => setTimeout(resolve, 5));
+  const queued = records.values().next().value;
+  assert.equal(queued.conversationId, conversationId);
+  assert.equal(queued.callId, 'call-accepted-1');
+  assert.equal(queued.state, 'accepted');
+  delivery.stop();
+});
+
+test('empty and zero-duration MediaRecorder chunks are filtered before the queue callback', async () => {
+  class FakeMediaStream { constructor(tracks) { this.tracks = tracks; } }
+  class FakeMediaRecorder {
+    constructor(stream, options) { this.mimeType = options.mimeType; this.state = 'inactive'; }
+    static isTypeSupported() { return true; }
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob(['nonempty'], { type: this.mimeType }) }); this.onstop(); }
+  }
+  const window = { AVC: {}, MediaRecorder: FakeMediaRecorder, MediaStream: FakeMediaStream,
+    crypto: { randomUUID: () => 'zero-duration' } };
+  const events = []; let callbacks = 0;
+  const context = { window, AVC: window.AVC, MediaRecorder: FakeMediaRecorder, MediaStream: FakeMediaStream,
+    Promise, Blob, Date: { now: () => 1000 }, Math, setTimeout, clearTimeout };
+  vm.runInNewContext(fs.readFileSync(path.join(clientDir, 'async-recorder.js'), 'utf8'), context);
+  const recorder = context.AVC.asyncRecorder.create({ onChunk: () => { callbacks += 1; }, onEvent: event => events.push(event) });
+  recorder.start({ getAudioTracks: () => [{ readyState: 'live' }] });
+  await new Promise(resolve => recorder.stop(resolve));
+  assert.equal(callbacks, 0);
+  assert.ok(events.some(event => event.type === 'empty-chunk'));
+});
+
+test('a local queue failure is surfaced to recorder stop and leaves the captured blob available for recovery', async () => {
+  class FakeMediaStream { constructor(tracks) { this.tracks = tracks; } }
+  class FakeMediaRecorder {
+    constructor(stream, options) { this.mimeType = options.mimeType; this.state = 'inactive'; }
+    static isTypeSupported() { return true; }
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob(['recoverable audio'], { type: this.mimeType }) }); this.onstop(); }
+  }
+  const window = { AVC: {}, MediaRecorder: FakeMediaRecorder, MediaStream: FakeMediaStream,
+    crypto: { randomUUID: () => 'queue-failure' } };
+  let captured = null;
+  const context = { window, AVC: window.AVC, MediaRecorder: FakeMediaRecorder, MediaStream: FakeMediaStream,
+    Promise, Blob, Date: { now: (() => { let now = 10; return () => (now += 1000); })() }, Math, setTimeout, clearTimeout };
+  vm.runInNewContext(fs.readFileSync(path.join(clientDir, 'async-recorder.js'), 'utf8'), context);
+  const recorder = context.AVC.asyncRecorder.create({ onChunk: chunk => { captured = chunk.blob; return Promise.reject(new Error('IndexedDB quota exceeded')); } });
+  recorder.start({ getAudioTracks: () => [{ readyState: 'live' }] });
+  const error = await new Promise(resolve => recorder.stop(resolve));
+  assert.equal(error.message, 'IndexedDB quota exceeded');
+  assert.ok(captured);
+  assert.equal(await captured.text(), 'recoverable audio');
 });
 
 test('automatic voice queue persists, retries, then distinguishes accepted from delivered', async () => {
@@ -100,7 +244,10 @@ test('automatic voice queue persists, retries, then distinguishes accepted from 
   };
   const service = context.AVC.voiceDelivery.create({ store, token: 'device-token', fetch: fakeFetch });
   const chunk = { chunkId: 'recording-1', seq: 1, durationMs: 3000, mimeType: 'audio/webm', size: 4, blob: new Blob(['opus']), tStart: Date.now() };
-  await service.enqueue(chunk, { id: 'c'.repeat(64), callId: 'call-1', senderName: 'A', recipientName: 'B' });
+  await assert.rejects(service.enqueue(chunk, { id: 'c'.repeat(64) }), /valid paired conversation ID/);
+  await assert.rejects(service.enqueue(Object.assign({}, chunk, { durationMs: 0 }), { conversationId: 'c'.repeat(64) }), /empty or has invalid metadata/);
+  assert.equal(records.size, 0);
+  await service.enqueue(chunk, { conversationId: 'c'.repeat(64), callId: 'call-1', senderName: 'A', recipientName: 'B' });
   for (let n = 0; n < 80 && records.get('recording-1').attempts !== 1; n += 1) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(records.get('recording-1').state, 'queued');
   assert.equal(records.get('recording-1').attempts, 1);
@@ -111,5 +258,34 @@ test('automatic voice queue persists, retries, then distinguishes accepted from 
   remoteMessages = [{ id: 'recording-1', state: 'delivered', acceptedAt: Date.now() - 100, deliveredAt: Date.now() }];
   await service.syncOutbox();
   assert.equal(records.get('recording-1').state, 'delivered');
+  service.stop();
+});
+
+test('recipient saves an incoming message before acknowledging it and deduplicates later inbox syncs', async () => {
+  const context = { window: {}, AVC: {} }; context.window = context;
+  vm.runInNewContext(fs.readFileSync(path.join(clientDir, 'voice-delivery.js'), 'utf8'), context, { filename: 'voice-delivery.js' });
+  const inbox = new Map();
+  const store = { listOutbox: async () => [], listInbox: async () => Array.from(inbox.values()),
+    getInbox: async id => inbox.get(id) || null, putInbox: async record => inbox.set(record.id, record),
+    deleteOutbox: async () => {}, deleteInbox: async id => inbox.delete(id), putOutbox: async () => {}, getOutbox: async () => null };
+  const remote = { id: 'incoming-1', conversationId: 'd'.repeat(64), senderId: 'peer', seq: 1,
+    durationMs: 3000, mimeType: 'audio/webm', size: 4, state: 'accepted', acceptedAt: Date.now(),
+    otherUser: { displayName: 'Peer' } };
+  let downloads = 0, acknowledgements = 0;
+  const fetcher = async (url, init) => {
+    if (url === '/api/voice/outbox') return { ok: true, json: async () => ({ messages: [] }) };
+    if (url === '/api/voice/inbox') return { ok: true, json: async () => ({ messages: [remote] }) };
+    if (url.endsWith('/audio')) { downloads += 1; return { ok: true, blob: async () => new Blob(['voice']) }; }
+    if (url.endsWith('/delivered')) { acknowledgements += 1; return { ok: true, json: async () => ({ message: { deliveredAt: Date.now() } }) }; }
+    throw new Error('Unexpected fetch: ' + url);
+  };
+  const service = context.AVC.voiceDelivery.create({ store, token: 'recipient-token', fetch: fetcher });
+  await service.syncInbox();
+  assert.equal(inbox.get('incoming-1').state, 'delivered');
+  assert.equal(downloads, 1);
+  assert.equal(acknowledgements, 1);
+  await service.syncInbox();
+  assert.equal(downloads, 1);
+  assert.equal(acknowledgements, 1);
   service.stop();
 });

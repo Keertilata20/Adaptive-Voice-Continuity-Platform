@@ -3,6 +3,7 @@
   var AVC = window.AVC = window.AVC || {};
   var MAX_ATTEMPTS = 8;
   var MAX_BACKOFF_MS = 30000;
+  var MAX_MESSAGE_BYTES = 192 * 1024;
 
   function create(options) {
     options = options || {};
@@ -24,9 +25,16 @@
     function backoff(attempt) { return Math.min(MAX_BACKOFF_MS, 1000 * Math.pow(2, Math.max(0, attempt - 1))); }
 
     function enqueue(chunk, conversation) {
-      if (!store || !conversation || !conversation.id) return Promise.reject(new Error('A paired conversation is required to queue voice.'));
+      if (!store || !conversation || typeof conversation.conversationId !== 'string' || !/^[a-f0-9]{64}$/.test(conversation.conversationId)) {
+        return Promise.reject(new Error('A valid paired conversation ID is required to queue voice.'));
+      }
+      if (!chunk || typeof chunk.chunkId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(chunk.chunkId) ||
+          !chunk.blob || !chunk.blob.size || chunk.size !== chunk.blob.size || chunk.size > MAX_MESSAGE_BYTES ||
+          !Number.isFinite(chunk.durationMs) || chunk.durationMs <= 0 || chunk.durationMs > 10000) {
+        return Promise.reject(new Error('Voice chunk is empty or has invalid metadata; it was not queued.'));
+      }
       const message = {
-        id: chunk.chunkId, conversationId: conversation.id, callId: conversation.callId || null,
+        id: chunk.chunkId, conversationId: conversation.conversationId, callId: conversation.callId || null,
         seq: chunk.seq, durationMs: chunk.durationMs, mimeType: chunk.mimeType,
         size: chunk.size, blob: chunk.blob, createdAt: chunk.tStart || Date.now(),
         senderName: conversation.senderName || '', recipientName: conversation.recipientName || '',

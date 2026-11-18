@@ -80,14 +80,19 @@
         var persistence = Promise.resolve();
         if (parts.length) {
           var blob = new Blob(parts, { type: thisRecorder.mimeType || mimeType || 'application/octet-stream' });
-          if (blob.size) {
+          var durationMs = Math.max(0, stopRequestedAt - startedAt);
+          if (blob.size && durationMs > 0) {
             seq += 1;
             try { persistence = Promise.resolve(onChunk({ chunkId: recordingId + '-' + seq, seq: seq, blob: blob,
               mimeType: blob.type, size: blob.size,
               tStart: startedAt, tEnd: stopRequestedAt,
-              durationMs: Math.max(0, stopRequestedAt - startedAt) })); }
+              durationMs: durationMs })); }
             catch (chunkError) { persistence = Promise.reject(chunkError); }
+          } else {
+            emit('empty-chunk', { size: blob.size, durationMs: durationMs, seq: seq + 1 });
           }
+        } else {
+          emit('empty-chunk', { size: 0, durationMs: Math.max(0, stopRequestedAt - startedAt), seq: seq + 1 });
         }
         if (active && !stopping) {
           previousStopRequestedAt = stopRequestedAt;

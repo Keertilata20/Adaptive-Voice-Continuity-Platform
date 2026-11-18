@@ -94,6 +94,8 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   const invitation = await api('/api/invitations', tokenA, 'POST', {});
   const pairing = await api('/api/pair', tokenB, 'POST', { code: invitation.data.code });
   assert.equal(pairing.status, 200);
+  const contactsA = await api('/api/me', tokenA), contactsB = await api('/api/me', tokenB);
+  assert.equal(contactsA.data.contacts[0].conversationId, contactsB.data.contacts[0].conversationId);
   const denied = await api('/api/me', 'dddddddddddddddddddddddddddddddd');
   assert.equal(denied.status, 401);
 
@@ -105,18 +107,25 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   }
   socketA = await lobby(tokenA); socketB = await lobby(tokenB);
   const incomingP = nextMessage(socketB, 'call-incoming');
-  const callResult = await api('/api/calls', tokenA, 'POST', { contactId: b.data.user.id });
+  const callResult = await api('/api/calls', tokenA, 'POST', { contactId: b.data.user.id, continuityEnabled: true });
   assert.equal(callResult.status, 201);
   const incoming = await incomingP;
   assert.equal(incoming.caller.displayName, 'Laptop');
   assert.equal(incoming.call.room, undefined);
+  assert.equal(incoming.call.conversationId, callResult.data.call.conversationId);
+  assert.equal(incoming.call.callerContinuity, true);
 
   const acceptedLocalP = nextMessage(socketB, 'call-accepted-local');
   const acceptedCallerP = nextMessage(socketA, 'call-accepted');
-  socketB.send(JSON.stringify({ type: 'call-accept', callId: callResult.data.call.id }));
+  socketB.send(JSON.stringify({ type: 'call-accept', callId: callResult.data.call.id, continuityEnabled: true }));
   const acceptedLocal = await acceptedLocalP, acceptedCaller = await acceptedCallerP;
   assert.equal(acceptedCaller.call.id, callResult.data.call.id);
   assert.equal(acceptedLocal.call.room, callResult.data.call.room);
+  assert.equal(acceptedCaller.call.conversationId, contactsA.data.contacts[0].conversationId);
+  assert.equal(acceptedLocal.call.conversationId, contactsB.data.contacts[0].conversationId);
+  assert.equal(acceptedCaller.call.conversationId, acceptedLocal.call.conversationId);
+  assert.equal(acceptedCaller.call.recipientContinuity, true);
+  assert.equal(acceptedLocal.call.callerContinuity, true);
 
   async function callPeer(token) {
     const ws = new WebSocket('ws://127.0.0.1:' + port);
