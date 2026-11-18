@@ -52,12 +52,14 @@ test('LIVE recovery waits for an ASYNC recorder chunk to persist before restorin
     vm.runInNewContext(fs.readFileSync(path.join(clientDir, file), 'utf8'), context, { filename: file });
   }
   const order = [];
+  const handoffEvents = [];
   let releaseSave;
   const save = new Promise(resolve => { releaseSave = resolve; });
   const recorder = context.AVC.asyncRecorder.create({ chunkMs: 10000,
     onChunk: () => { order.push('chunk-persist-start'); return save.then(() => order.push('chunk-persisted')); } });
-  const micTrack = { readyState: 'live' };
+  const micTrack = { id: 'mic-track-1', readyState: 'live' };
   const handoff = context.AVC.handoff.create({
+    onEvent: (type, details) => handoffEvents.push({ type, details }),
     beforeApply: (to, from) => to === 'LIVE' && from === 'ASYNC' ? new Promise((resolve, reject) => {
       recorder.stop(error => error ? reject(error) : resolve());
     }) : Promise.resolve(),
@@ -76,6 +78,10 @@ test('LIVE recovery waits for an ASYNC recorder chunk to persist before restorin
   assert.equal(await recovery, true);
   assert.ok(order.indexOf('chunk-persisted') < order.indexOf('mic-restored'));
   assert.equal(handoff.getState().appliedMode, 'LIVE');
+  assert.deepEqual(handoffEvents.filter(event => event.type === 'replaceTrack-start').map(event => event.details.mode), ['ASYNC', 'LIVE']);
+  assert.equal(handoffEvents.find(event => event.type === 'replaceTrack-start' && event.details.mode === 'ASYNC').details.trackId, null);
+  assert.equal(handoffEvents.find(event => event.type === 'replaceTrack-start' && event.details.mode === 'LIVE').details.trackId, micTrack.id);
+  assert.ok(handoffEvents.every(event => !event.type.startsWith('replaceTrack-') || Number.isFinite(event.details.at)));
 });
 
 test('handoff failure preserves the last applied mode and reports its recovery hook', async () => {

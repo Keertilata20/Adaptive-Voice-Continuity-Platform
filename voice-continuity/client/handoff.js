@@ -103,7 +103,16 @@
           if (!track || track.readyState !== 'live') {
             throw new Error('Live microphone track is unavailable');
           }
-          return expectedContext.sender.replaceTrack(targetMode === 'ASYNC' ? null : track);
+          var replacement = targetMode === 'ASYNC' ? null : track;
+          onEvent('replaceTrack-start', { mode: targetMode, source: targetSource,
+            trackId: replacement ? replacement.id : null,
+            trackReadyState: replacement ? replacement.readyState : null, at: Date.now() });
+          return expectedContext.sender.replaceTrack(replacement).then(function (result) {
+            onEvent('replaceTrack-complete', { mode: targetMode, source: targetSource,
+              trackId: replacement ? replacement.id : null,
+              trackReadyState: replacement ? replacement.readyState : null, at: Date.now() });
+            return result;
+          });
         }).then(function (result) {
           if (result === false) return false;
           if (!isCurrent(expectedContext, expectedGeneration)) return false;

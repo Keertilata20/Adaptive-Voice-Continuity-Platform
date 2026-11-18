@@ -67,6 +67,7 @@
   var safetyRetryAttempts = 0;
   var voiceTransfersByChunkId = Object.create(null);
   var receivedVoiceTransfers = Object.create(null);
+  var observedAudioTracks = new WeakSet();
   var lastPeerMode = null;
   var simulatedProposal = null;
   var handoff = AVC.handoff.create({
@@ -131,6 +132,9 @@
       return false;
     }
     automaticRecording = true;
+    var recordingTrack = localStream.getAudioTracks()[0];
+    log('Automatic MediaRecorder starts from the microphone track also used by the WebRTC sender: ' +
+      audioTrackInfo(recordingTrack) + ' at ' + Date.now());
     if (!asyncRecorder.start(localStream)) {
       automaticRecording = false;
       continuityFailure('Automatic recording is unavailable in this browser. AVCP is returning the call to LIVE.');
@@ -245,8 +249,17 @@
 
   function handleHandoffEvent(type, details) {
     if (AVC.decisionLog) AVC.decisionLog.recordInputEvent('handoff-' + type, details);
+    if (type === 'replaceTrack-start' || type === 'replaceTrack-complete') {
+      log('Audio ' + type + ': ' + JSON.stringify(details));
+      if (type === 'replaceTrack-complete') dumpAudioGraph('handoff-' + details.mode);
+    }
+    if (type === 'replaceTrack-start' || type === 'replaceTrack-complete') {
+      log('Audio ' + type + ': ' + JSON.stringify(details));
+      if (type === 'replaceTrack-complete') dumpAudioGraph('handoff-' + details.mode);
+    }
     if (type === 'transition-failed') {
       log('Adaptive handoff failed (' + details.mode + '): ' + details.message);
+      dumpAudioGraph('handoff-failed-' + details.mode);
       window.dispatchEvent(new CustomEvent('avc:continuity-error', { detail: 'Could not apply ' + details.mode + ' mode. ' + details.message }));
       if (details.mode === 'LIVE') scheduleSafetyRetry();
     }
@@ -259,6 +272,7 @@
       mode: mode, source: details.source
     });
     log('Applied send mode: ' + mode + ' (' + details.source + ')');
+    dumpAudioGraph('applied-' + mode);
     if (mode === 'ASYNC') {
       if (details.source === 'real' && AVC.productCall && AVC.productCall.continuityEnabled === true) {
         startAutomaticRecording();
@@ -729,6 +743,77 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  function audioTrackInfo(track) {
+    if (!track) return 'none';
+    var settings = {};
+    try { settings = track.getSettings ? track.getSettings() : {}; } catch (_) {}
+    var constraints = {};
+    try { constraints = track.getConstraints ? track.getConstraints() : {}; } catch (_) {}
+    return JSON.stringify({ id: track.id, kind: track.kind, state: track.readyState,
+      enabled: track.enabled, muted: track.muted,
+      deviceId: settings.deviceId || null, label: track.label || '',
+      echoCancellation: settings.echoCancellation, noiseSuppression: settings.noiseSuppression,
+      autoGainControl: settings.autoGainControl, constraints: constraints });
+  }
+
+  function observeAudioTrack(track, direction) {
+    if (!track || track.kind !== 'audio' || observedAudioTracks.has(track)) return;
+    observedAudioTracks.add(track);
+    ['mute', 'unmute', 'ended'].forEach(function (type) {
+      track.addEventListener(type, function () {
+        log('Audio track ' + type + ' (' + direction + '): ' + audioTrackInfo(track) + ' at ' + Date.now());
+        dumpAudioGraph('track-' + type);
+      });
+    });
+    log('Observed audio track (' + direction + '): ' + audioTrackInfo(track));
+  }
+
+  function stopMediaTrack(track, reason) {
+    if (!track || track.readyState === 'ended') return;
+    log('Stopping audio/media track (' + reason + '): ' + audioTrackInfo(track) + ' at ' + Date.now());
+    track.stop();
+    log('Track stop returned (' + reason + '): id=' + track.id + ', state=' + track.readyState + ' at ' + Date.now());
+  }
+
+  function dumpAudioGraph(reason) {
+    if (!pc) return;
+    var senders = pc.getSenders ? pc.getSenders() : [];
+    var receivers = pc.getReceivers ? pc.getReceivers() : [];
+    var transceivers = pc.getTransceivers ? pc.getTransceivers() : [];
+    var audioSenders = senders.filter(function (sender) {
+      return sender === audioSender || (sender.track && sender.track.kind === 'audio');
+    });
+    var audioReceivers = receivers.filter(function (receiver) { return receiver.track && receiver.track.kind === 'audio'; });
+    var summary = {
+      reason: reason, at: Date.now(), connectionState: pc.connectionState,
+      signalingState: pc.signalingState, handoffMode: handoff.getState().appliedMode,
+      audioSenders: audioSenders.map(function (sender) { return { active: sender === audioSender,
+        track: audioTrackInfo(sender.track), transceiverMid: (transceivers.find(function (item) { return item.sender === sender; }) || {}).mid || null }; }),
+      audioReceivers: audioReceivers.map(function (receiver) { return audioTrackInfo(receiver.track); }),
+      remoteAudioStreamId: remoteAudio.srcObject && remoteAudio.srcObject.id || null,
+      remoteAudioPaused: remoteAudio.paused, remoteAudioSinkId: remoteAudio.sinkId || 'default'
+    };
+    log('Audio graph: ' + JSON.stringify(summary));
+  }
+
+  function logAudioDevices(reason) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    navigator.mediaDevices.enumerateDevices().then(function (devices) {
+      var currentTrack = localStream && localStream.getAudioTracks()[0];
+      var settings = currentTrack && currentTrack.getSettings ? currentTrack.getSettings() : {};
+      var selectedInput = settings.deviceId || '';
+      var selectedOutput = remoteAudio.sinkId || '';
+      var list = devices.filter(function (device) { return device.kind === 'audioinput' || device.kind === 'audiooutput'; })
+        .map(function (device) { return { kind: device.kind, label: device.label || '(label unavailable)',
+          deviceId: device.deviceId || '', selected: device.kind === 'audioinput'
+            ? (!!selectedInput && device.deviceId === selectedInput)
+            : (selectedOutput ? device.deviceId === selectedOutput : device.deviceId === 'default') }; });
+      log('Audio devices (' + reason + '): ' + JSON.stringify({ at: Date.now(), devices: list,
+        selectedInput: selectedInput || '(browser default/unknown)', selectedOutput: selectedOutput || 'default',
+        outputSelectionSupported: typeof remoteAudio.setSinkId === 'function' }));
+    }).catch(function (error) { log('Audio device enumeration failed (' + reason + '): ' + error.message); });
+  }
+
   function setStatus(text) {
     statusEl.textContent = text;
     window.dispatchEvent(new CustomEvent('avc:status', { detail: text }));
@@ -745,20 +830,42 @@
   AVC.changeMicrophone = function (deviceId) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error('Microphone selection is unavailable.'));
     var oldStream = localStream;
+    if (automaticRecording && (asyncRecorder && asyncRecorder.isRecording() || handoff.getState().pending || handoff.getState().appliedMode === 'ASYNC')) {
+      return Promise.reject(new Error('Wait for LIVE audio to return before changing the microphone.'));
+    }
+    if (asyncRecorder && asyncRecorder.isRecording() && !automaticRecording) {
+      return Promise.reject(new Error('Stop manual research recording before changing the microphone.'));
+    }
+    var nextStream = null;
     return navigator.mediaDevices.getUserMedia({ audio: deviceId ? { deviceId: { exact: deviceId } } : true, video: false })
-      .then(function (nextStream) {
+      .then(function (capturedStream) {
+        nextStream = capturedStream;
         var nextTrack = nextStream.getAudioTracks()[0];
         if (!nextTrack) throw new Error('The selected device did not provide an audio track.');
         nextTrack.enabled = !microphoneMuted;
+        observeAudioTrack(nextTrack, 'microphone-selection');
+        log('Microphone switch requested. Old=' + audioTrackInfo(oldStream && oldStream.getAudioTracks()[0]) +
+          ', new=' + audioTrackInfo(nextTrack) + ', appliedMode=' + handoff.getState().appliedMode + ' at ' + Date.now());
         var replace = pc && audioSender && handoff.getState().appliedMode === 'LIVE'
-          ? audioSender.replaceTrack(nextTrack) : Promise.resolve();
+          ? (log('Microphone replaceTrack start: ' + JSON.stringify({ at: Date.now(), oldTrack: audioTrackInfo(audioSender.track), newTrack: audioTrackInfo(nextTrack) })), Promise.resolve(audioSender.replaceTrack(nextTrack)).then(function (result) {
+            log('Microphone replaceTrack complete: ' + JSON.stringify({ at: Date.now(), track: audioTrackInfo(nextTrack) }));
+            return result;
+          }))
+          : Promise.resolve();
         return replace.then(function () {
           localStream = nextStream;
-          if (oldStream) oldStream.getTracks().forEach(function (track) { track.stop(); });
+          if (oldStream) oldStream.getTracks().forEach(function (track) { stopMediaTrack(track, 'microphone-replaced'); });
           if (handoff && typeof handoff.updateMicTrack === 'function') handoff.updateMicTrack(nextTrack);
+          log('Microphone switch complete: ' + audioTrackInfo(nextTrack) + ' at ' + Date.now());
+          logAudioDevices('microphone-selected');
+          dumpAudioGraph('microphone-selected');
           updateRecordingControls();
           return nextTrack;
         });
+      }).catch(function (error) {
+        if (nextStream && nextStream !== localStream) nextStream.getTracks().forEach(function (track) { stopMediaTrack(track, 'microphone-switch-failed'); });
+        log('Microphone switch failed; existing input retained: ' + error.message + ' at ' + Date.now());
+        throw error;
       });
   };
 
@@ -1036,6 +1143,7 @@
     if (recorderWasActive || recorderStopping) recorderStopping = true;
     clearTimeout(iceStallTimer);
     clearTimeout(audioCheckTimer);
+    if (pc) dumpAudioGraph('peer-close');
     handoff.invalidate();
     stopMonitor();
     if (probeSession) {
@@ -1052,6 +1160,7 @@
       pc.close();
       pc = null;
     }
+    remoteAudio.pause();
     remoteAudio.srcObject = null;
     remoteDescSet = false;
     pendingCandidates = [];
@@ -1086,9 +1195,14 @@
     }
 
     localStream.getTracks().forEach(function (track) {
+      observeAudioTrack(track, 'local-sender');
       var sender = conn.addTrack(track, localStream);
-      if (track.kind === 'audio') audioSender = sender;
+      if (track.kind === 'audio') {
+        audioSender = sender;
+        log('WebRTC audio sender created with track ' + audioTrackInfo(track));
+      }
     });
+    dumpAudioGraph('after-addTrack');
     var senderForHandoff = audioSender;
     var microphoneTrack = localStream.getAudioTracks()[0];
     if (senderForHandoff && microphoneTrack) {
@@ -1114,10 +1228,22 @@
     };
 
     conn.ontrack = function (e) {
-      log('Remote audio track received');
-      remoteAudio.srcObject = e.streams[0];
-      var p = remoteAudio.play();
-      if (p && p.catch) p.catch(function (err) { log('Autoplay blocked: ' + err.message); });
+      observeAudioTrack(e.track, 'remote-receiver');
+      var incomingStream = e.streams && e.streams[0];
+      log('Remote track event: ' + JSON.stringify({ at: Date.now(), track: audioTrackInfo(e.track),
+        streamId: incomingStream && incomingStream.id || null,
+        remoteAudioStreamId: remoteAudio.srcObject && remoteAudio.srcObject.id || null,
+        activeRemoteAudioTracks: incomingStream && incomingStream.getAudioTracks ? incomingStream.getAudioTracks().map(function (track) { return track.id; }) : [] }));
+      if (incomingStream && remoteAudio.srcObject === incomingStream) {
+        log('Remote stream already attached; skipped duplicate audio playback start.');
+      } else if (incomingStream) {
+        remoteAudio.srcObject = incomingStream;
+        var p = remoteAudio.play();
+        if (p && p.catch) p.catch(function (err) { log('Autoplay blocked: ' + err.message); });
+      } else {
+        log('Remote track event has no associated stream; did not attach a fallback stream.');
+      }
+      dumpAudioGraph('remote-track');
     };
 
     conn.oniceconnectionstatechange = function () {
@@ -1134,6 +1260,8 @@
         startMonitor(conn);
         if (AVC.modes) AVC.modes.announceCurrent();
         renderHandoffState(handoff.getState());
+        dumpAudioGraph('connection-connected');
+        logAudioDevices('call-connected');
         updateRecordingControls();
       } else if (conn.connectionState === 'connecting') {
         setStatus('Connecting...');
@@ -1293,7 +1421,10 @@
     }
     window.dispatchEvent(new CustomEvent('avc:media-ready'));
     updateExperimentControls();
-    log('Microphone ready');
+    localStream.getAudioTracks().forEach(function (track) { observeAudioTrack(track, 'getUserMedia'); });
+    log('Microphone ready. Constraints requested: { audio: true, video: false } (browser defaults determine processing).');
+    dumpAudioGraph('microphone-ready');
+    logAudioDevices('microphone-ready');
 
     var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
     ws = new WebSocket(scheme + location.host);
@@ -1326,7 +1457,7 @@
     var streamToStop = localStream;
     localStream = null;
     closePeer(function () {
-      if (streamToStop) streamToStop.getTracks().forEach(function (track) { track.stop(); });
+      if (streamToStop) streamToStop.getTracks().forEach(function (track) { stopMediaTrack(track, 'call-cleanup'); });
     });
     updateRecordingControls();
     if (ws) {
@@ -1352,7 +1483,22 @@
   window.addEventListener('avc:mute-request', function (event) {
     microphoneMuted = !!event.detail;
     if (localStream) localStream.getAudioTracks().forEach(function (track) { track.enabled = !microphoneMuted; });
+    log('Local microphone mute changed to ' + microphoneMuted + ': ' +
+      (localStream ? localStream.getAudioTracks().map(audioTrackInfo).join(', ') : 'no local stream') + ' at ' + Date.now());
+    dumpAudioGraph('mute-' + (microphoneMuted ? 'on' : 'off'));
   });
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', function () { logAudioDevices('devicechange'); });
+  }
+  document.addEventListener('play', function (event) {
+    var element = event.target;
+    if (!element || String(element.tagName).toLowerCase() !== 'audio') return;
+    var playing = Array.prototype.slice.call(document.querySelectorAll('audio')).filter(function (audio) { return !audio.paused; })
+      .map(function (audio) { return { id: audio.id || null, src: audio === remoteAudio ? 'remote-live-stream' : (audio.currentSrc || audio.src || '(unknown)'),
+        muted: audio.muted, volume: audio.volume }; });
+    log('Audio element started playback: ' + JSON.stringify({ at: Date.now(), id: element.id || null,
+      isRemoteLive: element === remoteAudio, concurrentAudioElements: playing }));
+  }, true);
   verifyBtn.addEventListener('click', toggleVerifySend);
   recordChunksBtn.addEventListener('click', function () {
     if (!asyncRecorder || !localStream) return;
