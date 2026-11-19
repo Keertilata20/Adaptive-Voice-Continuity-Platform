@@ -1,139 +1,80 @@
-# AVCP Design Exploration 02 — Humanist Unbound
+# AVCP Humanist Unbound — Focused Visual Refinement
 
-**Status:** Separate visual direction for product review. This is a standalone, illustrative prototype and is not connected to AVCP services.
+Humanist Unbound is the selected visual foundation for this study. This refinement makes it read like a communication product people can open throughout the day: conversations, contacts and call actions come first; the continuity identity supports them quietly.
 
-## Open the prototype
+## Open the study
 
-From the repository root, run:
+From the repository root:
 
 ```powershell
 cd voice-continuity
 npm start
 ```
 
-Then open `http://localhost:3000/design-exploration-02/index.html`. This route uses the existing Node static server. It does not require a build step or new dependency. The prototype has its own HTML, CSS and JavaScript in `client/design-exploration-02/`; it does not mount React or call the adapter, API, WebSocket, WebRTC, media, recording, messaging, pairing or research services.
+Open `http://localhost:3000/design-exploration-02/index.html`. The study is plain HTML, CSS and JavaScript, served by the existing Node server. It does not call the API, React foundation, WebSocket, WebRTC, recording, pairing, messaging or delivery services. Its people, activity, call duration, delivery labels and Research measurements are illustrative.
 
-Select any of the five destinations from the left rail on desktop or the labeled bottom navigation on mobile. In the masthead, buttons 01–03 switch between the three identity mark studies. On the call screen, use “Preview the call experience” to see calling, connecting, live, reconnecting and ended treatments. The pairing, call, audio and recording actions only show a prototype explanation. No microphone or audio file is accessed.
+## What changed
 
-## Design direction
+- Removed the oversized editorial introductions and repeated explanatory copy. Each destination now uses a compact title and puts its main content near the top.
+- Made Conversations the clear opening screen, with a short first-visit introduction to calls, voice notes and the quieter continuity benefit, followed by a scannable recent list, an unmistakable selected contact, a direct Call action and compact voice-message rows.
+- Made the sample outgoing note show **Saved on this device** separately from **Sending**. Inbound examples say **Delivered**. These are static illustrations, not delivery claims from AVCP.
+- Simplified Contacts and pairing into a recognizable list, clear availability, one-time code creation and a straightforward code-entry area.
+- Kept the deep forest call stage as the visual signature. The participant, plain-language call state, duration and call controls take priority; state motion was removed. The preview can show Calling, Connecting, Live, Reconnecting and Ended.
+- Made Settings more compact while retaining microphone, speaker, echo cancellation, noise suppression, automatic gain control and a short privacy note.
+- Kept policy names, technical measurements and example labels inside Research. Research data remains explicitly marked as illustrative.
+- Replaced symbolic navigation glyphs with familiar line icons and visible labels. The mobile bottom navigation stays labeled and touch-friendly.
+- Removed the in-header mark selector. Refined the single AVCP mark into two open participant arcs with a small bridge across an interval; no alternate logo set was added.
+- Added two small human touches in context: “No rush — leave a little hello” beside voice recording, and “Invite someone you’d like to hear from” in pairing. The rest of the interface stays concise.
 
-**Humanist Unbound** keeps the warmth and people-first intent of the original Unconventional Humanist concept, then pushes its composition and type contrast harder. A large editorial serif carries emotion and wayfinding; the interface remains a clean sans-serif; technical notes use a restrained monospace. Warm paper and forest green establish the field, and signal clay is reserved for emphasis, active navigation and important transitions.
+## Identity and system
 
-The direction uses asymmetry where it helps the story: voice notes sit in an intentionally uneven thread, people are treated as a circle rather than cards, and the active call gets a deep-green stage. Functional settings use calm ruled rows. Research shifts into a small technical notebook with aligned sample measurements and explicit example labels.
+The warm paper, deep forest and terracotta identity remains. Forest anchors navigation and the call stage; paper carries most reading surfaces; terracotta signals active selections and a few important actions. The single mark's paired arcs frame a short bridge over a deliberate interval, expressing people staying connected through a pause without relying on color alone.
 
-### Color tokens
-
-| Token | Value | Use |
+| Token | Value | Main use |
 |---|---|---|
-| `paper` | `#EEE5D7` | Main canvas |
-| `paper-light` | `#F7F1E8` | Voice note and reading surfaces |
-| `paper-deep` | `#DFD0BB` | Deeper paper tones |
-| `forest` | `#20352E` | Navigation, headings, active-call stage |
-| `forest-2` | `#314A3F` | Secondary forest detail and presence |
-| `clay` | `#A23E2D` | Editorial emphasis, action and active state |
-| `clay-light` | `#F1DED3` | Selected conversation background |
-| `sand` | `#D5C3A8` | Warm secondary tone |
-| `sage` | `#78816F` | Quiet supporting color |
-| `muted` | `#59635B` | Secondary text |
-| `rule` | `#C9BDA9` | Dividers and field boundaries |
+| Paper | `#EEE5D7` | Main canvas |
+| Light paper | `#F7F1E8` | Voice-note surfaces |
+| Forest | `#20352E` | Navigation, headings, active-call stage |
+| Forest secondary | `#314A3F` | Secondary details and presence |
+| Signal clay | `#A23E2D` | Selected state and primary action |
+| Clay wash | `#F1DED3` | Selected conversation |
+| Muted text | `#59635B` | Supporting interface text |
+| Rule | `#C9BDA9` | Dividers |
 
-The clay value was darkened from the starting suggestion to `#A23E2D` so it reads more clearly against the warm paper while retaining a warm signal color. Forest is the main anchor; paper carries most of the product; clay is an accent rather than an equal third field. Sage and sand are used sparingly.
+Typography still has three roles: Bodoni MT / Didot / Georgia for selected display moments; Trebuchet MS / Segoe UI / Arial for the interface; Consolas / Courier New for Research and technical metadata. These are system stacks only; no fonts or dependencies are downloaded. Appearance depends on installed fonts, so Android font fallback still needs review.
 
-Calculated contrast for key text pairs is 10.45:1 for forest on paper, 5.16:1 for clay on paper, 5.01:1 for muted text on paper, and 4.94:1 for clay on the selected conversation surface. On the forest call stage, the main light text is 9.13:1 and clay display text is 5.54:1. These sample checks meet WCAG AA contrast for normal text; they do not certify every combination or replace accessibility review.
+Calculated contrast for key pairs: forest on paper **10.45:1**, clay on paper **5.16:1**, muted text on paper **5.01:1**, and clay on the selected conversation surface **4.94:1**. These checks support the chosen hierarchy but are not a full accessibility audit.
 
-### Typography roles
-
-| Role | Stack | Use |
-|---|---|---|
-| Display | `Bodoni MT`, `Didot`, `Georgia`, `Times New Roman`, serif | Large editorial headings, selected names, expressive italics |
-| Interface | `Trebuchet MS`, `Segoe UI`, Arial, sans-serif | Navigation, controls, names, body copy |
-| Technical | `Consolas`, `Courier New`, monospace | Times, identifiers, research values and evidence labels |
-
-Only system font stacks are used; there are no downloaded or embedded font files. Availability and appearance vary by platform. If Bodoni or Didot is absent, Georgia is the practical fallback. Typography should be revisited on Android and on systems without those high-contrast faces before a product implementation is chosen. No font license is redistributed by this prototype.
-
-## Three AVCP mark studies
-
-Use 01–03 in the masthead to see the marks at prototype size. All three are original inline SVG line forms and work in a single color.
-
-1. **Signals meeting:** two unlike forms turn toward a common space. It suggests two people arriving in the same conversation.
-2. **Continuity through an interval:** a single path crosses a visible interruption and resumes on the other side. It gives the most direct visual account of AVCP’s continuity idea without a network icon.
-3. **Shared space:** two participant forms face outward from a common center, held together by aligned strokes. It emphasizes the conversation as a shared place.
-
-The mark picker is exploratory. It does not persist a brand choice and is not a settings control from the product.
-
-## Five screen studies
+## Screen behavior
 
 ### Conversations
 
-The emotional center is a large “The things we keep” headline followed by a compact people index and one broad voice-note thread. Uneven message alignment, a human-scale note between recordings and a restrained waveform differentiate voice messages from ordinary chat bubbles. The device-local activity note avoids implying synchronized history.
+The opening view now briefly explains that AVCP is for calling people and sharing voice notes, with connection resilience as a supporting benefit. Recent conversations and activity remain the focus below it. The selected thread shows identity, availability, an obvious call action, compact audio waveforms and readable delivery labels. The local-save status is separate from the transfer state. The prototype banner clarifies that sample statuses are not live data.
 
-On mobile, the people index becomes a compact strip above the selected thread so a conversation remains a single vertical reading surface.
+### Contacts
 
-### People
-
-Names and availability carry more weight than utility buttons. Invitation pairing sits beside the circle as a personal note, with a clear one-time-code area and plain explanation. The mobile version stacks the circle first and the invite below it, keeping the people visible before the form.
+Names and presence are the main scanning cues. Invitation creation and code entry use familiar labels and a compact panel.
 
 ### On a call
 
-The call view is the signature composition: a forest stage, layered but static orbit lines, a distinctive participant monogram, large name typography and familiar, thumb-sized call controls. The illustrative state preview demonstrates five distinct states:
-
-- **Calling:** “Calling” / “The invitation is on its way.”
-- **Connecting:** “Connecting” / “Finding a clear path between you.”
-- **Live:** “Here with you” / “Connected · sound is carrying.”
-- **Reconnecting:** “Finding our way back” / “Your call is still here while sound reconnects.”
-- **Ended:** “Until next time” / “This conversation has ended.”
-
-The internal sample state is not evidence of actual media or connection health. The prototype labels itself as illustrative and says that no microphone is active.
+The forest stage remains distinct from the rest of the app. The participant name is the display-typography moment; the state and controls use the interface face. Duration appears after a call is connected and remains visible during reconnecting and ended previews. The small state selector is a prototype review control, not a product feature.
 
 ### Settings
 
-Audio preferences appear in calm, predictable rows rather than expressive cards. Device controls are disabled previews, and explanatory copy makes clear they are not active settings. A privacy note separates settings from voice capture.
+Audio preferences are organized as short, consistent rows. The controls are disabled examples and do not change the device. Privacy information is present without dominating the page.
 
 ### Research
 
-Research uses technical typography, ruled measurement lines and explicit `ILLUSTRATIVE STUDY` / `DEMO` language. Proposed and applied modes are separate fields to avoid implying that a policy decision proves a completed handoff. All numeric values are examples, not measurements from AVCP.
+Research is the only screen with P1/P2/P3 policy names and WebRTC-style metrics. `ILLUSTRATIVE STUDY` and `DEMO` labeling makes the sample values explicit; proposed and applied modes remain distinct.
 
-## Comparison with the first Humanist direction
+## Responsive and interaction notes
 
-| Area | Original Unconventional Humanist | Humanist Unbound |
-|---|---|---|
-| Character | Warm, approachable, softly asymmetrical | Bolder, editorial, more identity-led |
-| Display typography | Cambria paired with Trebuchet MS | Bodoni/Didot-style contrast with explicit sans and mono roles |
-| Conversation composition | Familiar split list and thread | Oversized story heading, broad uneven thread, leaner visual furniture |
-| Message language | Rounded, calm voice-note rows | Paper-like voice slips, a more visible rhythm and authored waveforms |
-| Contact focus | Split contact and pairing panel | People-first list with a personal invitation note |
-| Active call | Loose orbit treatment in a lighter surface | Dedicated forest stage with participant signature and distinct previewable states |
-| Research | Existing product-like sample panels | Separate field notebook with prominent demo labeling |
-| Main risk | Could be read as a gentle, familiar app template | Expressive serif and headline scale could compete with daily content |
+Desktop uses a compact navigation rail beside the current destination. At 740px and below, it becomes labeled bottom navigation and each screen reflows for phone use. Conversations show the recent list before the selected thread; the call becomes a dedicated vertical stage with controls grouped at the bottom. Reduced-motion preferences are respected, and keyboard focus remains visible.
 
-The original studies remain untouched. This direction uses the approved warm palette as a starting point but refines the contrast and hierarchy. It is a new composition rather than a restyle of the previous screens.
+The sample call-state control previews Calling, Connecting, Live, Reconnecting and Ended in plain language. Pairing, call, mute, speaker and recording actions only explain that the prototype is disconnected. Sample audio is not played and no microphone permission is requested.
 
-## Responsive behavior and accessibility
+## Scope and verification
 
-- At 740px and below, the rail becomes a five-item labeled bottom navigation, with safe-area padding for phone screens.
-- Conversations, people, settings and research switch to one-column reading layouts. The call becomes a dedicated vertical stage with controls grouped at the bottom.
-- Motion is limited to screen arrival and a quiet connection-state cue; `prefers-reduced-motion` disables both.
-- Navigation uses buttons with `aria-current`; focus rings remain visible; mark choices have accessible names; the call preview has a label; research example status is written in text.
-- The screenshot review used 1440 × 1000 desktop and 390 × 844 mobile viewport overrides. Mobile screens scroll vertically and keep navigation fixed; no horizontal overflow was visible at the checked 390px viewport.
+Only `client/design-exploration-02/index.html`, `unbound.css`, `unbound.js` and this document were changed. The first three studies, production app, React foundation, server and communication engine remain untouched. No dependency was added and no commit was made.
 
-This is an exploration, not an accessibility sign-off. Before adoption, run contrast checks for all text and state combinations, test at 200% zoom, and validate touch targets, keyboard order and screen-reader announcements on desktop and Android. System font fallback differences require a cross-device review.
-
-## Captures and review
-
-The browser review captured all five destinations at desktop and phone viewport sizes: Conversations, People, On a call, Settings and Research. The captures were displayed in the design review conversation. This repository does not store screenshot image files; the responsive prototype itself is the reusable visual artifact.
-
-For a repeatable review, open the five destinations in the prototype and capture at **1440 × 1000** and **390 × 844** viewport sizes. The mobile screens are intentionally scrollable; for longer pages, capture the top and the lower content after scrolling. The active-call screen contains a state selector; make additional captures for its five states if the call-state treatment is under review.
-
-## Recommendation
-
-Take **Humanist Unbound** forward as the lead direction for the next comparison, with **mark 02 (Continuity through an interval)** as the strongest mark candidate. It expresses the product’s promise most directly while remaining distinct from a generic speech or telephone symbol. Keep mark 01 as the warmer alternative and mark 03 as a more partnership-oriented alternative.
-
-Keep the concept’s expressive headline scale as a design tool, not a rule for every screen. The final product should reduce headline size on dense or task-focused views, and use the interface face for routine actions. Before choosing, compare the three marks at favicon size and in monochrome, test the live/reconnecting call states on an actual phone, and review the Research page with a genuinely dense evidence set. This is a recommendation only; no direction has been selected or implemented in the product.
-
-## Scope and limitations
-
-- Only this new design exploration directory and this document belong to this milestone.
-- Existing production frontend, first three explorations, React foundation, API and communication engine are not changed.
-- All people, timestamps, delivery states and measurements are sample content.
-- The call and invitation controls do not perform real actions, and sample audio does not play.
-- The screenshots are browser-rendered design-review captures, not physical-device validation.
+The JavaScript syntax check and `git diff --check` passed. The prototype was reviewed in the browser at desktop and phone sizes, including its five destinations and call-state preview. No automated test suite or physical-device test was run. Contrast checks, Android font appearance, screen-reader behavior and actual touch comfort still need device-level review before this direction becomes the production interface.
