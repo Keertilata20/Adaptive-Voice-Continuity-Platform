@@ -77,6 +77,65 @@
     beforeApply: beforeHandoffApply,
     onFailure: handleHandoffFailure
   });
+  var audioDeviceController = AVC.audioDeviceController ? AVC.audioDeviceController.create({
+    mediaDevices: navigator.mediaDevices,
+    storage: window.localStorage,
+    outputElement: remoteAudio,
+    getState: function () {
+      var state = handoff.getState();
+      return { stream: localStream, muted: microphoneMuted, hasCall: !!pc,
+        mediaConnected: !!(pc && pc.connectionState === 'connected'),
+        appliedMode: state.appliedMode, transitionPending: state.pending,
+        recorderStopping: recorderStopping, recording: !!(asyncRecorder && asyncRecorder.isRecording()) };
+    },
+    replaceInput: function (nextStream, nextTrack) {
+      var oldStream = localStream, oldTrack = oldStream && oldStream.getAudioTracks()[0];
+      observeAudioTrack(nextTrack, 'microphone-settings-replacement');
+      log('Microphone replacement starting: ' + JSON.stringify({ at: Date.now(), oldTrack: audioTrackInfo(oldTrack), newTrack: audioTrackInfo(nextTrack), mode: handoff.getState().appliedMode }));
+      var replacement = pc && audioSender ? Promise.resolve(audioSender.replaceTrack(nextTrack)) : Promise.resolve();
+      return replacement.then(function () {
+        localStream = nextStream;
+        if (handoff && typeof handoff.updateMicTrack === 'function') handoff.updateMicTrack(nextTrack);
+        if (oldStream && oldStream !== nextStream) oldStream.getTracks().forEach(function (track) { stopMediaTrack(track, 'microphone-settings-replaced'); });
+        log('Microphone replacement completed: ' + JSON.stringify({ at: Date.now(), track: audioTrackInfo(nextTrack) }));
+        dumpAudioGraph('audio-settings-track-replaced');
+        window.dispatchEvent(new CustomEvent('avc:audio-settings-applied', { detail: { trackId: nextTrack.id } }));
+      });
+    },
+    log: function (message) { log(message); }
+  }) : null;
+  AVC.audioDeviceControllerInstance = audioDeviceController;
+  AVC.getAudioPreference = function () { return audioDeviceController ? audioDeviceController.read() : {}; };
+  AVC.startMicrophoneTest = function () {
+    if (localStream) return Promise.resolve({ stream: localStream, temporary: false });
+    if (!audioDeviceController || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error('Microphone access is unavailable.'));
+    return navigator.mediaDevices.getUserMedia(audioDeviceController.constraintsFor(audioDeviceController.read()))
+      .then(function (stream) { stream.getAudioTracks().forEach(function (track) { observeAudioTrack(track, 'microphone-test'); }); return { stream: stream, temporary: true }; });
+  };
+  AVC.stopMicrophoneTest = function (handle) {
+    if (handle && handle.temporary && handle.stream) handle.stream.getTracks().forEach(function (track) { stopMediaTrack(track, 'microphone-test-finished'); });
+  };
+  AVC.audioDiagnostics = function (reason) {
+    var track = localStream && localStream.getAudioTracks()[0];
+    log('Audio settings diagnostics (' + reason + '): ' + JSON.stringify({ at: Date.now(), supported: audioDeviceController && audioDeviceController.supported(),
+      preferences: audioDeviceController && audioDeviceController.read(), effectiveSettings: audioDeviceController && audioDeviceController.effectiveSettings(track),
+      track: audioTrackInfo(track), outputSelectionSupported: typeof remoteAudio.setSinkId === 'function' }));
+    logAudioDevices(reason);
+    dumpAudioGraph(reason);
+  };
+  AVC.audioSettingsState = function () {
+    var state = handoff.getState(), track = localStream && localStream.getAudioTracks()[0];
+    return { preferences: audioDeviceController && audioDeviceController.read(), supported: audioDeviceController && audioDeviceController.supported(),
+      effective: audioDeviceController && audioDeviceController.effectiveSettings(track), track: track,
+      recording: !!(asyncRecorder && asyncRecorder.isRecording()), recorderStopping: recorderStopping,
+      appliedMode: state.appliedMode, transitionPending: state.pending, hasCall: !!pc,
+      mediaConnected: !!(pc && pc.connectionState === 'connected') };
+  };
+  AVC.canRecordMicrophoneTest = function () {
+    var current = AVC.audioSettingsState();
+    return !current.recording && !current.recorderStopping && (!current.hasCall ||
+      (current.appliedMode === 'LIVE' && !current.transitionPending));
+  };
 
   function beforeHandoffApply(targetMode, appliedMode) {
     if (targetMode !== 'LIVE' || appliedMode !== 'ASYNC' || !automaticRecording ||
@@ -828,45 +887,26 @@
   }
 
   AVC.changeMicrophone = function (deviceId) {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error('Microphone selection is unavailable.'));
-    var oldStream = localStream;
-    if (automaticRecording && (asyncRecorder && asyncRecorder.isRecording() || handoff.getState().pending || handoff.getState().appliedMode === 'ASYNC')) {
-      return Promise.reject(new Error('Wait for LIVE audio to return before changing the microphone.'));
-    }
-    if (asyncRecorder && asyncRecorder.isRecording() && !automaticRecording) {
-      return Promise.reject(new Error('Stop manual research recording before changing the microphone.'));
-    }
-    var nextStream = null;
-    return navigator.mediaDevices.getUserMedia({ audio: deviceId ? { deviceId: { exact: deviceId } } : true, video: false })
-      .then(function (capturedStream) {
-        nextStream = capturedStream;
-        var nextTrack = nextStream.getAudioTracks()[0];
-        if (!nextTrack) throw new Error('The selected device did not provide an audio track.');
-        nextTrack.enabled = !microphoneMuted;
-        observeAudioTrack(nextTrack, 'microphone-selection');
-        log('Microphone switch requested. Old=' + audioTrackInfo(oldStream && oldStream.getAudioTracks()[0]) +
-          ', new=' + audioTrackInfo(nextTrack) + ', appliedMode=' + handoff.getState().appliedMode + ' at ' + Date.now());
-        var replace = pc && audioSender && handoff.getState().appliedMode === 'LIVE'
-          ? (log('Microphone replaceTrack start: ' + JSON.stringify({ at: Date.now(), oldTrack: audioTrackInfo(audioSender.track), newTrack: audioTrackInfo(nextTrack) })), Promise.resolve(audioSender.replaceTrack(nextTrack)).then(function (result) {
-            log('Microphone replaceTrack complete: ' + JSON.stringify({ at: Date.now(), track: audioTrackInfo(nextTrack) }));
-            return result;
-          }))
-          : Promise.resolve();
-        return replace.then(function () {
-          localStream = nextStream;
-          if (oldStream) oldStream.getTracks().forEach(function (track) { stopMediaTrack(track, 'microphone-replaced'); });
-          if (handoff && typeof handoff.updateMicTrack === 'function') handoff.updateMicTrack(nextTrack);
-          log('Microphone switch complete: ' + audioTrackInfo(nextTrack) + ' at ' + Date.now());
-          logAudioDevices('microphone-selected');
-          dumpAudioGraph('microphone-selected');
-          updateRecordingControls();
-          return nextTrack;
-        });
-      }).catch(function (error) {
-        if (nextStream && nextStream !== localStream) nextStream.getTracks().forEach(function (track) { stopMediaTrack(track, 'microphone-switch-failed'); });
-        log('Microphone switch failed; existing input retained: ' + error.message + ' at ' + Date.now());
-        throw error;
-      });
+    if (!audioDeviceController) return Promise.reject(new Error('Microphone selection is unavailable.'));
+    return audioDeviceController.selectInput(deviceId).then(function () {
+      updateRecordingControls();
+      AVC.audioDiagnostics('microphone-selected');
+      return localStream && localStream.getAudioTracks()[0];
+    });
+  };
+  AVC.changeAudioProcessing = function (name, enabled) {
+    if (!audioDeviceController) return Promise.reject(new Error('Audio processing controls are unavailable.'));
+    return audioDeviceController.setProcessing(name, enabled).then(function () {
+      AVC.audioDiagnostics('processing-' + name + '-' + enabled);
+      return audioDeviceController.effectiveSettings(localStream && localStream.getAudioTracks()[0]);
+    });
+  };
+  AVC.changeAudioOutput = function (deviceId) {
+    if (!audioDeviceController) return Promise.reject(new Error('Audio output selection is unavailable.'));
+    return audioDeviceController.selectOutput(deviceId, remoteAudio).then(function () {
+      AVC.audioDiagnostics('output-selected');
+      return true;
+    });
   };
 
   // ---------- Monitor display ----------
@@ -1415,7 +1455,9 @@
 
     joinBtn.disabled = true;
     try {
-      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      localStream = await navigator.mediaDevices.getUserMedia(audioDeviceController
+        ? audioDeviceController.constraintsFor(audioDeviceController.read())
+        : { audio: true, video: false });
     } catch (err) {
       log('Microphone error: ' + err.name + ' - ' + err.message);
       setStatus('Microphone unavailable');
@@ -1425,7 +1467,9 @@
     window.dispatchEvent(new CustomEvent('avc:media-ready'));
     updateExperimentControls();
     localStream.getAudioTracks().forEach(function (track) { observeAudioTrack(track, 'getUserMedia'); });
-    log('Microphone ready. Constraints requested: { audio: true, video: false } (browser defaults determine processing).');
+    log('Microphone ready. Requested constraints: ' + JSON.stringify(audioDeviceController
+      ? audioDeviceController.constraintsFor(audioDeviceController.read()) : { audio: true, video: false }) +
+      ' (browser defaults remain in effect for settings the user has not changed).');
     dumpAudioGraph('microphone-ready');
     logAudioDevices('microphone-ready');
 

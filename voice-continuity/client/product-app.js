@@ -9,6 +9,8 @@
   var socket = null, reconnectTimer = null, contacts = [], selected = null, incoming = null, active = null;
   var online = Object.create(null), suppressNextHangup = false, toastTimer = null, callStarted = null, durationTimer = null;
   var delivery = null, deliveryTimer = null, timelineUrls = [], deliveryReady = false;
+  var microphoneTestHandle = null, microphoneTestContext = null, microphoneTestFrame = 0,
+    microphoneSampleUrl = null, microphoneSampleRecorder = null, microphoneSampleTimer = null;
 
   function toast(message) {
     var el = $('toast'); el.textContent = message; el.classList.add('show');
@@ -197,10 +199,12 @@
         active.startedAt = msg.startedAt || active.startedAt;
         if (Number.isFinite(msg.serverNow)) active.serverClockOffset = msg.serverNow - Date.now();
         updateCallStatus();
+        refreshAudioSettings();
       } else if (msg.type === 'call-reconnecting' && active && active.id === msg.callId) {
         active.serverStatus = 'reconnecting'; active.mediaConnected = false;
         if (Number.isFinite(msg.serverNow)) active.serverClockOffset = msg.serverNow - Date.now();
         updateCallStatus();
+        refreshAudioSettings();
       } else if (msg.type === 'voice-available' || msg.type === 'voice-status') {
         if (delivery) delivery.sync();
       }
@@ -250,18 +254,138 @@
       $('callStatusText').textContent = 'Waiting for ' + selected.displayName + ' to answer.';
     }).catch(function (err) { toast(err.message); $('callStatusText').textContent = 'Call could not be started.'; }).finally(renderSelected);
   }
-  function loadMicrophones() {
-    var select = $('micSelect');
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
-    navigator.mediaDevices.enumerateDevices().then(function (devices) {
-      var inputs = devices.filter(function (device) { return device.kind === 'audioinput'; });
-      if (inputs.length < 2) { select.hidden = true; return; }
-      select.textContent = '';
-      inputs.forEach(function (device, index) {
-        var option = document.createElement('option'); option.value = device.deviceId; option.textContent = device.label || ('Microphone ' + (index + 1)); select.appendChild(option);
-      });
-      select.hidden = false;
-    }).catch(function () { select.hidden = true; });
+  function openAudioSettings() {
+    $('audioSettingsOverlay').hidden = false; $('audioSettingsOverlay').classList.add('show'); refreshAudioSettings();
+    if (AVC.audioDiagnostics) AVC.audioDiagnostics('settings-opened');
+  }
+  function closeAudioSettings() {
+    stopMicrophoneTest(); $('audioSettingsOverlay').classList.remove('show'); $('audioSettingsOverlay').hidden = true;
+  }
+  function setDeviceOptions(select, list, selectedId, defaultLabel) {
+    select.textContent = '';
+    var defaultOption = document.createElement('option'); defaultOption.value = ''; defaultOption.textContent = defaultLabel; select.appendChild(defaultOption);
+    list.forEach(function (device, index) {
+      var option = document.createElement('option'); option.value = device.deviceId || '';
+      option.textContent = device.label || ((device.kind === 'audiooutput' ? 'Output ' : 'Microphone ') + (index + 1) + ' (label hidden until permission)');
+      select.appendChild(option);
+    });
+    if (selectedId && !list.some(function (device) { return device.deviceId === selectedId; })) {
+      var missing = document.createElement('option'); missing.value = selectedId; missing.textContent = 'Saved device unavailable — choose another'; select.appendChild(missing);
+    }
+    select.value = selectedId || '';
+  }
+  var PROCESSING_SETTING_NAMES = ['echoCancellation', 'noiseSuppression', 'autoGainControl'];
+  function refreshAudioSettings() {
+    var controller = AVC.audioDeviceControllerInstance;
+    if (!controller) { $('microphoneTestStatus').textContent = 'Audio device controls are unavailable.'; return; }
+    var snapshot = AVC.audioSettingsState ? AVC.audioSettingsState() : {}, preferences = controller.read();
+    var supported = controller.supported();
+    $('microphoneTestStatus').textContent = navigator.mediaDevices && navigator.mediaDevices.getUserMedia
+      ? 'Start the test to request microphone access and see the input level.' : 'Microphone access requires a supported browser and a secure page (HTTPS or localhost).';
+    $('audioInputSelect').disabled = !supported.inputSelection;
+    $('audioInputHelp').textContent = supported.inputSelection
+      ? 'Choose the input used for future calls and, while safely in LIVE, this call.' : 'This browser does not expose microphone device selection.';
+    var outputSelect = $('audioOutputSelect'), outputSupported = typeof $('remoteAudio').setSinkId === 'function';
+    outputSelect.disabled = !outputSupported;
+    $('audioOutputHelp').textContent = outputSupported
+      ? 'Output selection is available in this browser. Some devices may expose only the system default.'
+      : 'This browser does not expose output selection. On Android, use system audio routing or connected earphones.';
+    PROCESSING_SETTING_NAMES.forEach(function (name) {
+      var checkbox = $(name + 'Setting'), effective = $(name + 'Effective'), isSupported = supported.processing[name] === true;
+      checkbox.disabled = !isSupported || !!snapshot.recording || !!snapshot.recorderStopping ||
+        !!(snapshot.hasCall && (snapshot.mediaConnected === false || snapshot.appliedMode !== 'LIVE' || snapshot.transitionPending));
+      checkbox.indeterminate = typeof preferences.processing[name] !== 'boolean' && !(snapshot.effective && typeof snapshot.effective[name] === 'boolean');
+      if (checkbox.indeterminate) checkbox.setAttribute('aria-checked', 'mixed'); else checkbox.removeAttribute('aria-checked');
+      checkbox.checked = typeof preferences.processing[name] === 'boolean' ? preferences.processing[name] :
+        snapshot.effective && typeof snapshot.effective[name] === 'boolean' ? snapshot.effective[name] : false;
+      effective.textContent = !isSupported ? 'Not configurable in this browser.' : snapshot.effective && typeof snapshot.effective[name] === 'boolean'
+        ? 'Effective now: ' + (snapshot.effective[name] ? 'On' : 'Off')
+        : (typeof preferences.processing[name] === 'boolean' ? 'Requested: ' + (preferences.processing[name] ? 'On' : 'Off') + '; effective value appears after microphone access.' : 'Browser default; effective value unavailable until microphone access.');
+    });
+    var blocked = controller.canReplace();
+    $('audioInputSelect').disabled = !supported.inputSelection || !!blocked;
+    if (blocked) $('audioInputHelp').textContent = blocked;
+    $('audioProcessingHelp').textContent = blocked || 'Unchanged options keep browser defaults. Changing settings replaces the current microphone track when safe.';
+    var sampleAllowed = AVC.canRecordMicrophoneTest && AVC.canRecordMicrophoneTest();
+    $('recordMicrophoneSample').disabled = !window.MediaRecorder || !!microphoneSampleRecorder || !sampleAllowed;
+    $('microphoneSampleHelp').textContent = !window.MediaRecorder ? 'Short sample recording is unsupported here. Live input level remains available.' :
+      !sampleAllowed ? (snapshot.appliedMode === 'ASYNC' || snapshot.recording ? 'Sample recording is paused while AVCP records voice chunks; it will be available again in LIVE mode.' : 'Sample recording is paused until the audio transition finishes.') :
+        'A sample stays on this device and is never played automatically. Use its player below to listen.';
+    if (!window.MediaRecorder) $('microphoneTestStatus').textContent = 'Live input level can be tested; short recording is not supported in this browser.';
+    controller.enumerate().then(function (result) {
+      var latest = controller.read();
+      setDeviceOptions($('audioInputSelect'), result.inputs, latest.inputDeviceId, 'System / browser default');
+      setDeviceOptions(outputSelect, result.outputs, latest.outputDeviceId, 'System default output');
+      if (!outputSupported && latest.outputDeviceId) $('audioOutputHelp').textContent += ' The saved output preference cannot be applied here.';
+    }).catch(function (error) { $('audioInputHelp').textContent = 'Could not list audio devices: ' + error.message; });
+  }
+  function stopMicrophoneTest() {
+    if (microphoneSampleRecorder && microphoneSampleRecorder.state === 'recording') microphoneSampleRecorder.stop();
+    clearTimeout(microphoneSampleTimer); microphoneSampleTimer = null;
+    if (microphoneTestFrame) cancelAnimationFrame(microphoneTestFrame);
+    microphoneTestFrame = 0;
+    if (microphoneTestContext) { microphoneTestContext.close().catch(function () {}); microphoneTestContext = null; }
+    if (microphoneTestHandle && AVC.stopMicrophoneTest) AVC.stopMicrophoneTest(microphoneTestHandle);
+    microphoneTestHandle = null;
+    $('microphoneLevel').style.width = '0%'; $('microphoneLevel').parentNode.setAttribute('aria-valuenow', '0');
+    $('stopMicrophoneTest').disabled = true; $('startMicrophoneTest').disabled = false;
+    $('microphoneTestStatus').textContent = 'Microphone test stopped.';
+  }
+  function startMicrophoneTest() {
+    if (microphoneSampleRecorder) return;
+    stopMicrophoneTest();
+    if (!AVC.startMicrophoneTest) return;
+    var AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) { $('microphoneTestStatus').textContent = 'Live input visualization is not supported by this browser.'; return; }
+    try {
+      microphoneTestContext = new AudioContextClass();
+      if (microphoneTestContext.state === 'suspended') microphoneTestContext.resume().catch(function () {});
+    } catch (error) { $('microphoneTestStatus').textContent = error.message; return; }
+    AVC.startMicrophoneTest().then(function (handle) {
+      microphoneTestHandle = handle;
+      var track = handle.stream.getAudioTracks()[0];
+      if (!track) throw new Error('No microphone audio track is available.');
+      var analyser = microphoneTestContext.createAnalyser(); analyser.fftSize = 512;
+      microphoneTestContext.createMediaStreamSource(handle.stream).connect(analyser);
+      var samples = new Uint8Array(analyser.fftSize);
+      $('stopMicrophoneTest').disabled = false; $('startMicrophoneTest').disabled = true;
+      function drawLevel() {
+        if (!microphoneTestContext) return;
+        analyser.getByteTimeDomainData(samples);
+        var sum = 0; for (var i = 0; i < samples.length; i++) { var value = (samples[i] - 128) / 128; sum += value * value; }
+        var rms = Math.sqrt(sum / samples.length), percent = Math.max(0, Math.min(100, Math.round(rms * 320)));
+        $('microphoneLevel').style.width = percent + '%'; $('microphoneLevel').parentNode.setAttribute('aria-valuenow', String(percent));
+        $('microphoneTestStatus').textContent = rms > 0.012 ? 'Microphone input detected.' : 'Waiting for microphone input…';
+        microphoneTestFrame = requestAnimationFrame(drawLevel);
+      }
+      drawLevel(); refreshAudioSettings();
+    }).catch(function (error) { stopMicrophoneTest(); $('microphoneTestStatus').textContent = error.message; toast(error.message); });
+  }
+  function recordMicrophoneSample() {
+    if (!(AVC.canRecordMicrophoneTest && AVC.canRecordMicrophoneTest())) {
+      $('microphoneTestStatus').textContent = 'Sample recording is paused while voice continuity recording or a mode transition is active.'; return;
+    }
+    if (!window.MediaRecorder) { $('microphoneTestStatus').textContent = 'Short microphone recording is not supported by this browser.'; return; }
+    var acquire = microphoneTestHandle ? Promise.resolve(microphoneTestHandle) : AVC.startMicrophoneTest();
+    acquire.then(function (handle) {
+      if (!microphoneTestHandle) microphoneTestHandle = handle;
+      var chunks = [], recorder = new MediaRecorder(handle.stream); microphoneSampleRecorder = recorder;
+      recorder.ondataavailable = function (event) { if (event.data && event.data.size) chunks.push(event.data); };
+      recorder.onerror = function () { $('microphoneTestStatus').textContent = 'The microphone sample could not be recorded.'; };
+      recorder.onstop = function () {
+        microphoneSampleRecorder = null; clearTimeout(microphoneSampleTimer); microphoneSampleTimer = null;
+        $('recordMicrophoneSample').disabled = !(AVC.canRecordMicrophoneTest && AVC.canRecordMicrophoneTest());
+        var blob = new Blob(chunks, { type: chunks[0].type || recorder.mimeType || '' });
+        if (!blob.size) { $('microphoneTestStatus').textContent = 'The browser returned an empty sample.'; return; }
+        if (microphoneSampleUrl) URL.revokeObjectURL(microphoneSampleUrl);
+        microphoneSampleUrl = URL.createObjectURL(blob);
+        var player = $('microphoneSamplePlayback'); player.src = microphoneSampleUrl; player.hidden = false;
+        $('microphoneTestStatus').textContent = 'Sample ready. Press Play when you want to listen.';
+      };
+      recorder.start(); $('recordMicrophoneSample').disabled = true; $('startMicrophoneTest').disabled = true;
+      $('microphoneTestStatus').textContent = 'Recording a short local microphone sample…';
+      microphoneSampleTimer = setTimeout(function () { if (recorder.state === 'recording') recorder.stop(); }, 5000);
+    }).catch(function (error) { $('recordMicrophoneSample').disabled = false; $('microphoneTestStatus').textContent = error.message; toast(error.message); });
   }
   function durationLabel(ms) { var sec = Math.floor(ms / 1000); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }
   function initializeProfile() {
@@ -275,6 +399,11 @@
       AVC.productUserName = data.user.displayName;
       contacts = data.contacts || []; renderContacts(); renderSelected(); connectLobby();
       recoverActiveCall();
+      refreshAudioSettings();
+      var audioPreferences = AVC.getAudioPreference && AVC.getAudioPreference();
+      if (audioPreferences && audioPreferences.outputDeviceId && $('remoteAudio').setSinkId) {
+        AVC.changeAudioOutput(audioPreferences.outputDeviceId).catch(function (error) { toast('Saved speaker preference could not be applied: ' + error.message); });
+      }
       $('identityLabel').title = 'Click to change your display name'; $('identityLabel').style.cursor = 'pointer';
       startVoiceDelivery();
     }).catch(function (err) { toast(err.message); });
@@ -289,16 +418,42 @@
   $('revokeInviteBtn').addEventListener('click', function () { var code = $('inviteCode').value; if (!code) return; request('/api/invitations/' + encodeURIComponent(code), 'DELETE').then(function () { $('invitePanel').hidden = true; $('inviteCode').value = ''; toast('Invitation revoked.'); }).catch(function (e) { toast(e.message); }); });
   $('pairForm').addEventListener('submit', function (event) { event.preventDefault(); request('/api/pair', 'POST', { code: $('pairCode').value.trim() }).then(function (data) { contacts = data.contacts || []; $('pairCode').value = ''; renderContacts(); toast('Paired with ' + data.contact.displayName + '.'); }).catch(function (e) { toast(e.message); }); });
   $('callBtn').addEventListener('click', startCall);
+  $('audioSettingsTop').addEventListener('click', openAudioSettings);
+  $('audioSettingsBefore').addEventListener('click', openAudioSettings);
+  $('audioSettingsDuring').addEventListener('click', openAudioSettings);
+  $('closeAudioSettings').addEventListener('click', closeAudioSettings);
+  $('closeAudioSettingsBottom').addEventListener('click', closeAudioSettings);
+  $('refreshAudioDevices').addEventListener('click', refreshAudioSettings);
+  $('startMicrophoneTest').addEventListener('click', startMicrophoneTest);
+  $('stopMicrophoneTest').addEventListener('click', stopMicrophoneTest);
+  $('recordMicrophoneSample').addEventListener('click', recordMicrophoneSample);
+  $('audioInputSelect').addEventListener('change', function () {
+    stopMicrophoneTest();
+    AVC.changeMicrophone($('audioInputSelect').value).then(function () { toast('Microphone preference saved and applied.'); refreshAudioSettings(); })
+      .catch(function (error) { toast('Could not change microphone: ' + error.message); refreshAudioSettings(); });
+  });
+  $('audioOutputSelect').addEventListener('change', function () {
+    AVC.changeAudioOutput($('audioOutputSelect').value).then(function () { toast('Speaker preference saved.'); })
+      .catch(function (error) { toast(error.message); refreshAudioSettings(); });
+  });
+  PROCESSING_SETTING_NAMES.forEach(function (name) {
+    $(name + 'Setting').addEventListener('change', function (event) {
+      stopMicrophoneTest();
+      AVC.changeAudioProcessing(name, event.target.checked).then(function (effective) {
+        $('microphoneTestStatus').textContent = 'Audio processing updated. The browser reports its effective settings below.';
+        refreshAudioSettings();
+      }).catch(function (error) { toast('Could not update audio processing: ' + error.message); refreshAudioSettings(); });
+    });
+  });
   $('acceptBtn').addEventListener('click', function () { if (!incoming || !socket || socket.readyState !== WebSocket.OPEN) return toast('Reconnecting. Try answering again.'); socket.send(JSON.stringify({ type: 'call-accept', callId: incoming.call.id, continuityEnabled: $('incomingContinuityConsent').checked && deliveryReady })); $('acceptBtn').disabled = true; $('incomingTitle').textContent = 'Connecting…'; });
   $('rejectBtn').addEventListener('click', function () { if (incoming && socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'call-reject', callId: incoming.call.id, reason: 'rejected' })); $('incomingOverlay').classList.remove('show'); if (incoming) addHistory(incoming.person.displayName, 'rejected'); incoming = null; });
   $('hangupProductBtn').addEventListener('click', function () { endProductCall(active && $('activeStatus').textContent === 'Ringing…' ? 'cancelled' : 'ended', false); });
   $('muteBtn').addEventListener('click', function () { var muted = $('muteBtn').dataset.muted !== 'true'; window.dispatchEvent(new CustomEvent('avc:mute-request', { detail: muted })); $('muteBtn').dataset.muted = muted ? 'true' : 'false'; $('muteBtn').textContent = muted ? 'Unmute' : 'Mute'; });
-  $('micSelect').addEventListener('change', function () { AVC.changeMicrophone($('micSelect').value).then(function () { toast('Microphone changed.'); }).catch(function (err) { toast('Could not change microphone: ' + err.message); }); });
   $('hangupBtn').addEventListener('click', function () { if (!suppressNextHangup && active) endProductCall('ended', false); suppressNextHangup = false; });
   window.addEventListener('avc:status', function (event) {
     if (!active) return; var text = event.detail;
     if (text === 'Live call connected') {
-      active.mediaConnected = true; $('muteBtn').disabled = false; loadMicrophones();
+      active.mediaConnected = true; $('muteBtn').disabled = false; refreshAudioSettings();
       updateCallStatus();
     }
     else if (text === 'Connecting...' || text === 'Waiting for the other peer...' || text === 'Peer present, waiting for offer...') {
@@ -311,6 +466,7 @@
       $('productCallState').textContent = 'Media is unavailable. AVCP is waiting for the existing call to reconnect.';
       $('callLocalMode').textContent = 'You → ' + active.person.displayName + ': Reconnecting';
       $('callPeerMode').textContent = active.person.displayName + ' → you: Reconnecting';
+      refreshAudioSettings();
     } else if (text === 'Microphone unavailable' || text === 'Microphone API unavailable') {
       active.mediaConnected = false; $('activeStatus').textContent = 'Reconnecting…';
       $('productCallState').textContent = 'Microphone unavailable. Allow microphone access, then refresh within the reconnect window to rejoin this call.';
@@ -328,8 +484,9 @@
     $('productCallState').textContent = event.detail.mode === 'ASYNC' ?
       'Live audio is paused. Recording short voice chunks for delivery; chunk boundaries may have small gaps.' :
       'LIVE audio restored. Any pending voice chunks will keep delivering.';
+    refreshAudioSettings();
   });
-  window.addEventListener('avc:recording-state', function (event) { $('recordingLive').classList.toggle('show', !!event.detail && !!active); });
+  window.addEventListener('avc:recording-state', function (event) { $('recordingLive').classList.toggle('show', !!event.detail && !!active); refreshAudioSettings(); });
   window.addEventListener('avc:policy-proposal', function (event) {
     if (!active) return;
     if (event.detail.mode === 'ASYNC' && !event.detail.continuityEnabled) {
@@ -348,6 +505,8 @@
     toast(String(event.detail || 'Voice continuity could not start.'));
   });
   window.addEventListener('avc:hangup', function () { if (active && !suppressNextHangup) endProductCall('ended', false); });
-  window.addEventListener('avc:media-ready', loadMicrophones);
+  window.addEventListener('avc:media-ready', refreshAudioSettings);
+  window.addEventListener('avc:audio-settings-applied', refreshAudioSettings);
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', refreshAudioSettings);
   renderHistory(); initializeProfile();
 })();
