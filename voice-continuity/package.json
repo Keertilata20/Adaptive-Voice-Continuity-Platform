@@ -2,7 +2,7 @@
   "name": "voice-continuity",
   "version": "0.1.0",
   "private": true,
-  "description": "Adaptive Voice Continuity Platform - log-only P1 policy, simulator, and WebRTC probes",
+  "description": "Adaptive Voice Continuity Platform calling app with network-aware voice continuity",
   "main": "server/server.js",
   "scripts": {
     "start": "node server/server.js",

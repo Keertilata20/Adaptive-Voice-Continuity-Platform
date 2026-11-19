@@ -295,3 +295,30 @@ test('recipient saves an incoming message before acknowledging it and deduplicat
   assert.equal(acknowledgements, 1);
   service.stop();
 });
+
+test('sender history restores from the authenticated server outbox after local queue storage is cleared', async () => {
+  const context = { window: {}, AVC: {} }; context.window = context;
+  vm.runInNewContext(fs.readFileSync(path.join(clientDir, 'voice-delivery.js'), 'utf8'), context, { filename: 'voice-delivery.js' });
+  const records = new Map();
+  const store = { listOutbox: async () => Array.from(records.values()), putOutbox: async record => records.set(record.id, record),
+    getOutbox: async id => records.get(id) || null, listInbox: async () => [], getInbox: async () => null,
+    putInbox: async () => {}, deleteOutbox: async id => records.delete(id), deleteInbox: async () => {} };
+  const remote = { id: 'restored-message-1', conversationId: 'e'.repeat(64), seq: 2, durationMs: 2400,
+    mimeType: 'audio/webm', size: 5, state: 'delivered', acceptedAt: Date.now() - 2000,
+    deliveredAt: Date.now() - 1000, expiresAt: Date.now() + 86400000, otherUser: { displayName: 'Sam' } };
+  let audioDownloads = 0;
+  const fetcher = async url => {
+    if (url === '/api/voice/outbox') return { ok: true, json: async () => ({ messages: [remote] }) };
+    if (url === '/api/voice/messages/restored-message-1/audio') { audioDownloads += 1; return { ok: true, blob: async () => new Blob(['audio']) }; }
+    throw new Error('Unexpected fetch: ' + url);
+  };
+  const service = context.AVC.voiceDelivery.create({ store, token: 'sender-token', fetch: fetcher });
+  await service.syncOutbox();
+  const restored = records.get(remote.id);
+  assert.equal(audioDownloads, 1);
+  assert.equal(restored.state, 'delivered');
+  assert.equal(restored.conversationId, remote.conversationId);
+  assert.equal(restored.recipientName, 'Sam');
+  assert.equal(restored.blob.size, 5);
+  service.stop();
+});

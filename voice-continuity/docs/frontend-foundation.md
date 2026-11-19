@@ -1,31 +1,35 @@
-# AVCP Frontend Foundation and Migration Preparation
+# AVCP Integrated Frontend Architecture
 
-**Status:** Phase 1 foundation; the legacy product remains the default app.\
-**Baseline:** 42 existing tests passed before changes (19 November 2026).\
-**Scope:** A separate React preview/build path, typed engine boundary contract, design tokens and migration documentation. No legacy screen or communication service was migrated.
+**Status:** Product integration in progress. React is the primary application; the existing communication runtime remains the service engine inside a persistent same-origin frame.\
+**Baseline:** The pre-integration suite passed 42/42 tests (19 November 2026). Current integration suite: 44/44 tests passed (20 November 2026).\
+**Scope:** React product routes are connected to existing identity, pairing, calls, voice delivery, audio settings and Research services. Physical-device verification remains separate and outstanding for this integrated UI.
 
-## Run the two frontends
+## Run the integrated application
 
 From `voice-continuity/`:
 
-1. `npm install` installs the locked frontend and existing server dependencies.
-2. `npm run dev:foundation` opens the isolated UI preview at `http://127.0.0.1:5173/foundation/conversations`. The existing Node server should also be running on port 3000 when a future screen needs API or signaling proxy access.
-3. `npm run build:foundation` type-checks the new TypeScript files and builds the preview into the ignored `client/dist/` directory.
-4. `npm start` runs the existing Node server at port 3000. The legacy app remains at `/`; the preview is at `/foundation/`.
-5. For Android testing, build first and point the existing HTTPS tunnel at the Node server on port 3000. Open the secure tunnel URL with `/foundation/` appended. The legacy app continues to use the same tunnel URL without that path. Do not tunnel the Vite dev server for the device acceptance test.
+1. `npm install` installs the existing server and React frontend dependencies.
+2. `npm run build:foundation` type-checks TypeScript and creates the production assets under `client/dist/`.
+3. `npm start` serves the integrated application at `http://localhost:3000/`. The old communication runtime is served to the app internally from `/__avcp_legacy/`.
+4. For desktop iteration, run `npm run dev:foundation` and open `http://127.0.0.1:5173/`; keep `npm start` running on port 3000 for API and signaling requests.
+5. For Android testing, build first, run `npm start`, and point the existing HTTPS tunnel at Node port 3000. Open the tunnel root URL. Do not tunnel the Vite development server for physical-device acceptance.
 
-`npm test` builds/type-checks the foundation and then runs the Node test suite. This lets the existing server integration test verify that Node serves the built page and browser bundle, while its existing API and WebSocket checks continue to run.
+`npm test` builds/type-checks the integrated React app and then runs the complete Node test suite. The product integration test checks the primary app route, legacy-runtime asset route, API and WebSocket behavior. `/foundation/` remains as a compatibility URL from the earlier foundation milestone.
 
-The `/foundation/` page is deliberately a visual and routing preview. It does not claim to load contacts, place calls, record voice, or connect to the communication engine. Use `/` for the existing product until those interactions are migrated and verified.
+Automated tests validate service and server contracts. They do not prove two-device media quality, microphone permissions, Android routing, or continuity under real network impairment.
 
 ## Current architecture inventory
 
 ### Entry points and scripts
 
-- `client/index.html` is the current production entry point. It contains inline CSS and the product/research DOM. Script tags load global modules in dependency order; `product-app.js` and `app.js` bind to that DOM.
+- `client/foundation/index.html` is the production React entry document, built into `client/dist/foundation/index.html` and served at `/` by Node. `client/src/main.tsx` mounts the five React destinations.
+- `client/index.html` remains the communication-runtime document loaded by React's hidden, persistent `/__avcp_legacy/` iframe. It contains the existing product/research DOM; scripts load in dependency order and are not recreated when React routes change.
+- `client/legacy-runtime-bridge.js` implements a same-origin, allowlisted `postMessage` boundary. It forwards serializable snapshots and user commands; media tracks, peer connections and signaling objects remain inside the frame.
+- `client/src/services/avcp-bridge/contracts.ts` defines the typed UI boundary. `legacy-product-adapter.ts` validates frame source/origin, correlates commands and exposes snapshots to React.
+- `client/src/app/App.tsx` owns route composition and product views for Conversations, Contacts, Calls, Settings and Research. The app shell remains mounted during navigation, so route changes do not end calls.
 - `client/app.js` owns much of the WebRTC and research UI wiring: peer connection, media, network monitor, policies, handoff, recording and manual diagnostic flows.
 - `client/product-app.js` owns identity, pairing, presence, call lifecycle UI, recovery UI, local recent calls, voice message UI and audio settings.
-- The Node server is `server/server.js`, started by `npm start`. The only pre-foundation production dependency was `ws`; package scripts were `start` and `test` (`node --test`).
+- The Node server is `server/server.js`, started by `npm start`. It serves the production React bundle, API, WebSocket and internal legacy-runtime assets from one origin.
 - Existing tests use Node's built-in test runner and include policy, continuity, audio device, refresh recovery, product and server integration tests.
 
 ### HTTP API routes
@@ -44,7 +48,7 @@ The server handles API routes before static-file serving. Authenticated routes u
 | `POST /api/conversations/:conversationId/voice` | Idempotent authenticated voice upload to a paired conversation. |
 | `GET /api/voice/messages/:id/audio`, `POST /api/voice/messages/:id/delivered`, `DELETE /api/voice/messages/:id` | Authorized audio retrieval, recipient delivery acknowledgement and message removal. |
 
-Recent call history remains local to the device. Voice storage is not cross-device synchronized conversation history beyond the server's existing message inbox/outbox behavior. The product server's call state remains in memory.
+Recent call history remains local to each device. Voice messages are retained by the server for up to seven days, and authenticated inbox/outbox sync can restore local audio history after browser storage is cleared while the server record remains. This is not a permanent or general-purpose synchronized conversation archive; browser storage eviction and server retention/deletion still apply. Product call sessions remain in memory on the server and recover only within their configured grace period.
 
 ### WebSocket protocol
 
@@ -55,48 +59,48 @@ The existing client connects to the server's WebSocket endpoint at the site root
 - **Signaling and research room:** client messages include `join`, `offer`, `answer`, `candidate`, and `mode`; responses include `joined`, `peer-joined`, `peer-left`, and `room-full`.
 - **Manual transient voice relay:** `voice-chunk` and `voice-ack`, with `voice-forwarded` and `voice-error` responses. Product queued delivery also uses the HTTP routes above and its `voice-available` / `voice-status` events.
 
-The new dev server proxies `/api/*` to Node and `/__avcp_ws` as a WebSocket to Node. That alias uses the server's existing upgrade listener; the legacy app's root WebSocket path is unchanged. Production does not need a proxy: the React page and API share the Node origin.
+The new dev server proxies `/api/*` to Node and `/__avcp_ws` as a WebSocket to Node. That alias uses the server's existing upgrade listener. The runtime iframe uses `/__avcp_legacy/` for its assets and `/__avcp_ws` for signaling. Production serves the React page, API, WebSocket and iframe from the same Node origin.
 
 ### DOM, globals and custom events
 
-- Both legacy scripts use an ID lookup helper and bind handlers directly to required elements in `client/index.html`. Product bindings cover identity, contacts, invitations, pair form, recent history, call controls, incoming dialog, voice timeline, audio settings and microphone tests. Research bindings include `room`, `joinBtn`, `hangupBtn`, `statsView`, `policyView`, mode status, manual chunk recording/receive controls, simulator inputs, run markers, verification controls, reports and logs.
+- Legacy scripts continue to use an ID lookup helper and bind handlers to `client/index.html`. Product bindings cover identity, contacts, invitations, pair form, local recent history, call controls, incoming dialog, voice timeline, audio settings and microphone tests. Research bindings include policy, simulator, run markers, verification, manual chunk recording/transfer, diagnostics and evidence exports. React does not query or mutate those DOM elements directly.
 - Modules communicate through the global `window.AVC` namespace. It contains policy modules, monitor/probe/engine/modes, handoff, recorder, IndexedDB voice store, delivery service, simulator and log helpers. `AVC.productCall`, current continuity state and audio-device functions are also used by product integration.
-- Product and Research share the same peer connection, microphone stream, audio sender and handoff/recording services. React must not construct or clean up those resources on route changes.
-- Existing custom events include `avc:status`, `avc:media-ready`, `avc:mode-state`, `avc:applied-mode`, `avc:recording-state`, `avc:policy-proposal`, `avc:continuity-error`, `avc:hangup`, `avc:mute-request`, and audio-settings/device events. The new compatibility bridge translates selected legacy events into a typed event union. It intentionally does not infer a complete call snapshot from transient events.
-- Call commands such as starting/accepting/ending a product call are private closures in `product-app.js`. The new typed command interface documents the target boundary; a real implementation must extract or expose those operations through a call service in a later migration step. The foundation does not dispatch fake call commands.
+- Product and Research share the same peer connection, microphone stream, audio sender and handoff/recording services inside the persistent iframe. React must not construct or clean up those resources on route changes.
+- Existing custom events include `avc:status`, `avc:media-ready`, `avc:mode-state`, `avc:applied-mode`, `avc:recording-state`, `avc:policy-proposal`, `avc:continuity-error`, `avc:hangup`, `avc:mute-request`, and audio-settings/device events. The product runtime publishes a serializable snapshot to the bridge after relevant lifecycle updates; transient engine events stay within the runtime.
+- Product commands remain implemented by closures in `product-app.js`; the typed adapter exposes only the allowlisted commands used by the React screens. This is a migration boundary around the existing engine, not a second signaling or media service.
 
 ### Service worker and HTTPS workflow
 
-`client/service-worker.js` currently registers at `/service-worker.js`, so its scope is the origin. It pre-caches the legacy shell as `avcp-shell-v3`, caches successful same-origin GET responses, bypasses `/api/*`, and falls back to the cached `/` response when offline. The new foundation page is cacheable after a successful visit, but the current offline fallback for an uncached nested foundation route is the legacy `/` page. This phase leaves the service worker untouched; offline routing for the new app needs its own explicit acceptance work before migration.
+`client/service-worker.js` still contains the legacy shell's network-first caching behavior and origin-wide scope. The integrated React shell does not register it, and the runtime frame also suppresses registration. This avoids serving the old app as a fallback for React routes. Offline shell support for the new app has not been implemented.
 
-The production phone workflow should remain HTTPS tunnel → Node port 3000 → built assets, API and WebSocket. `getUserMedia` and device APIs require a secure context on Android. The dev proxy is intended for desktop iteration, not the physical-device milestone.
+The production phone workflow is HTTPS tunnel → Node port 3000 → integrated React shell, API, runtime iframe and WebSocket. `getUserMedia` and device APIs require a secure context on Android. The dev proxy is intended for desktop iteration, not physical-device acceptance.
 
 ## React and adapter boundary
 
-`client/src/services/avcp-bridge/contracts.ts` is the proposed frontend contract:
+`client/src/services/avcp-bridge/contracts.ts` is the frontend contract:
 
 - `getSnapshot()` gives the UI a serializable current view. The snapshot separates server call session, media health, applied mode, recording state, call ID, conversation ID and server start time.
-- `subscribe(listener)` delivers typed events and the latest snapshot. A React hook can subscribe once at the application shell and pass snapshots to routes.
+- `subscribe(listener)` delivers typed events and the latest snapshot. The app shell subscribes once and passes the snapshot to routes.
 - `commands` gives components intent-oriented operations such as `startCall`, `acceptCall`, `endCall`, `setMuted` and `retryVoice`. Results explicitly distinguish accepted, unsupported and invalid-state requests.
-- `legacy-event-bridge.ts` provides unsubscribe-safe translation for existing custom events while legacy code remains. It is an event compatibility seam, not yet the complete call service implementation.
+- `legacy-product-adapter.ts` implements the React-facing service boundary using a strict, same-origin message channel to `legacy-runtime-bridge.js`.
 
-The future `CallService` is a singleton outside React. It owns `RTCPeerConnection`, local and remote `MediaStream`s, microphone tracks, WebSocket signaling, recorder and handoff instances, and access to the persistent voice queue/delivery services. Components issue commands and render snapshots. A call overlay/provider remains above the route outlet; changing a URL only changes presentation and cannot stop the service.
+The existing runtime frame acts as the singleton call-service owner during this migration. It owns `RTCPeerConnection`, local and remote `MediaStream`s, microphone tracks, WebSocket signaling, recorder and handoff instances, and access to the persistent voice queue/delivery services. React issues commands and renders snapshots. The frame is mounted above the route outlet and survives navigation.
 
 Do not put streams, peer connections, tracks, recorders, Blob payloads or service instances in React state/Zustand. Keep UI state serializable. Render `LIVE` only when the service reports healthy media, and distinguish policy proposal from applied mode. Voice UI must distinguish queued, sending, accepted by server, delivered to recipient and failed.
 
 ## Initial visual and component conventions
 
-Initial tokens live in `client/src/styles/tokens.css`; component/layout rules live in `app.css`:
+The integrated UI imports the approved `client/design-exploration-02/unbound.css` direction and product-specific layout rules from `client/src/styles/product.css`:
 
-- **Typography:** system sans stack; 12–13px support text, 14–16px body/navigation, 17px lead text, responsive 32–46px page heading.
-- **Spacing:** 4px base scale (4/8/12/16/20/24/32/40px). Use consistent rhythm rather than one-off margins.
-- **Palette:** ink/navy `#17243a`, muted slate, canvas `#f4f6fa`, white surfaces, AVCP blue `#3568dd`, and dedicated success/warning/danger colors. Status also gets text/icons; color alone never carries meaning.
-- **Shape:** 8/12/18px radii, light panel shadow, restrained borders. Avoid stacking cards for every control.
+- **Typography:** expressive humanist serif for selected headings, clean sans-serif for interface text, monospaced text reserved for technical Research data.
+- **Spacing:** consistent compact rhythm with generous whitespace around primary content.
+- **Palette:** deep forest green, warm cream/paper and terracotta with status communicated through text/icons as well as color.
+- **Shape:** restrained borders and surfaces; avoid stacking cards for every control.
 - **Accessibility:** semantic navigation and headings, visible focus, reduced-motion support, 44px minimum interactive targets on touch surfaces, labeled icon controls, keyboard-operable dialogs and WCAG AA contrast review before product rollout.
-- **Desktop shell:** fixed primary rail, route content and (in the eventual product) a conversation list plus selected conversation. Keep the call owner above routes.
-- **Mobile shell:** screen-based content with a labeled five-destination foundation navigation at this stage. In the final everyday product, use Conversations, Contacts, Calls and Settings in the bottom bar and make Research reachable as an advanced workspace. A conversation and active call become dedicated full-screen views.
+- **Desktop shell:** clear primary rail, conversation list plus selected conversation, and a focused active-call destination.
+- **Mobile shell:** labeled five-destination bottom navigation and purpose-built single-column screens with a dedicated active-call view.
 
-The current preview intentionally shows a visible notice that product actions are not wired. It validates layout and route navigation only.
+The product pages are connected to existing services. The Settings microphone meter and optional sample run in the legacy audio service and do not hand a live stream to React. Their real-device behavior still requires physical regression testing after integration.
 
 ## Technology responsibilities and learning order
 
@@ -111,16 +115,14 @@ The current preview intentionally shows a visible notice that product actions ar
 
 Zustand remains deferred until real cross-route UI state demonstrates a need. Tailwind, a server-rendering framework, and a new state library are not prerequisites for this foundation.
 
-## Migration sequence and protected decisions
+## Integration progress and next stages
 
-1. Baseline and contract inventory (this milestone).
-2. Build and serve the isolated shell through Node (this milestone).
-3. Complete a usable adapter backed by the existing call/product services; add adapter unit tests before product-screen migration.
-4. Build the final shell and tokens, then migrate Contacts and Conversations while preserving the legacy page as fallback.
-5. Migrate active call and refresh recovery without moving media ownership into components.
-6. Migrate voice timeline and delivery states with queue/retry/ack semantics intact.
-7. Migrate Settings/audio controls and separately verify device-specific browser capabilities.
-8. Move Research into its route only after every P1/P2/P3 experiment, manual recorder, simulator, marker and export is accounted for.
-9. Add React component and Playwright regression coverage; conduct a two-device physical regression before retiring legacy markup.
+1. Baseline and typed engine boundary: complete. Original 42-test baseline was confirmed.
+2. React shell served by Node at the application root: complete. The legacy engine remains available inside the persistent frame.
+3. Core identity, invitations, pairing, presence, call lifecycle/recovery, voice timeline, audio settings and Research have been connected through the adapter: implemented; browser/device acceptance is still needed.
+4. Service-boundary tests and Node serving tests: in place. Expand UI-state and accessible keyboard coverage without adding a second communication engine.
+5. Investigate durable conversation-history behavior separately from the upload queue. Current local call history is device-local; server voice records have retention and are not a general synchronized conversation archive.
+6. Conduct a physical desktop + Android regression for pairing, calls, refresh recovery, mic controls, LIVE/ASYNC handoffs and voice delivery before considering this migration complete.
+7. Retire legacy product markup only after the new flows pass that regression and all Research controls are accounted for. Keep the communication services until a deliberate later extraction.
 
 Do not represent local recent-call history or local voice storage as synchronized cross-device history. Report automated test results separately from physical-device results. Keep the audio echo issue and Android audio-routing behavior as open physical-device verification items.

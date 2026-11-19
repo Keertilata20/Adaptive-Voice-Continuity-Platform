@@ -54,6 +54,9 @@
   var audioCheckTimer = null;
   var candCount = { local: {}, remote: {} };
   var audioSender = null;
+  var manualRecorder = null, manualRecorderStream = null, manualRecorderTimer = null;
+  var manualRecorderContext = null, manualRecorderStartedAt = 0, manualRecorderParts = [],
+    manualRecorderError = null, manualFailedChunk = null, manualStopWaiters = [];
   var probeSession = null;
   var chunkUrls = [];
   var recorderMetrics = null;
@@ -86,7 +89,7 @@
       return { stream: localStream, muted: microphoneMuted, hasCall: !!pc,
         mediaConnected: !!(pc && pc.connectionState === 'connected'),
         appliedMode: state.appliedMode, transitionPending: state.pending,
-        recorderStopping: recorderStopping, recording: !!(asyncRecorder && asyncRecorder.isRecording()) };
+        recorderStopping: recorderStopping, recording: !!(asyncRecorder && asyncRecorder.isRecording()) || !!manualRecorder };
     },
     replaceInput: function (nextStream, nextTrack) {
       var oldStream = localStream, oldTrack = oldStream && oldStream.getAudioTracks()[0];
@@ -136,6 +139,64 @@
     return !current.recording && !current.recorderStopping && (!current.hasCall ||
       (current.appliedMode === 'LIVE' && !current.transitionPending));
   };
+  AVC.startManualVoiceNote = function (conversation) {
+    if (!conversation || typeof conversation.conversationId !== 'string' || !/^[a-f0-9]{64}$/.test(conversation.conversationId)) return Promise.reject(new Error('Choose a paired conversation before recording a voice note.'));
+    if (AVC.productCall || pc) return Promise.reject(new Error('Finish the call before recording a separate voice note.'));
+    if (manualRecorder) return Promise.reject(new Error('A voice note is already recording.'));
+    if (!AVC.productVoiceDelivery || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return Promise.reject(new Error('Voice note recording is unavailable in this browser.'));
+    var constraints = audioDeviceController ? audioDeviceController.constraintsFor(audioDeviceController.read()) : { audio: true, video: false };
+    return navigator.mediaDevices.getUserMedia(constraints).then(function (stream) {
+      var supportedType = '';
+      ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'].some(function (type) {
+        if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(type)) { supportedType = type; return true; }
+        return false;
+      });
+      try { manualRecorder = new MediaRecorder(stream, supportedType ? { mimeType: supportedType } : undefined); }
+      catch (error) { stream.getTracks().forEach(function (track) { track.stop(); }); throw error; }
+      manualRecorderStream = stream; manualRecorderContext = conversation; manualRecorderStartedAt = Date.now();
+      manualRecorderParts = []; manualRecorderError = null; manualFailedChunk = null;
+      var recorder = manualRecorder;
+      recorder.ondataavailable = function (event) { if (event.data && event.data.size) manualRecorderParts.push(event.data); };
+      recorder.onerror = function (event) { manualRecorderError = event.error || new Error('Voice note recording failed.'); };
+      recorder.onstop = function () {
+        clearTimeout(manualRecorderTimer); manualRecorderTimer = null;
+        var durationMs = Math.min(10000, Math.max(0, Date.now() - manualRecorderStartedAt));
+        var blob = new Blob(manualRecorderParts, { type: recorder.mimeType || supportedType || 'audio/webm' });
+        var context = manualRecorderContext, waiters = manualStopWaiters; manualStopWaiters = [];
+        manualRecorder = null; manualRecorderContext = null; manualRecorderParts = [];
+        if (manualRecorderStream) { manualRecorderStream.getTracks().forEach(function (track) { track.stop(); }); manualRecorderStream = null; }
+        if (manualRecorderError) { var recorderMessage = manualRecorderError.message || 'Voice note recording failed.'; window.dispatchEvent(new CustomEvent('avc:manual-recording-state', { detail: { recording: false, error: recorderMessage, retryAvailable: false, conversationId: context && context.conversationId } })); waiters.forEach(function (waiter) { waiter.reject(new Error(recorderMessage)); }); return; }
+        if (!blob.size || durationMs < 350 || durationMs > 10000) { var emptyMessage = 'The voice note was too short or empty; nothing was sent.'; window.dispatchEvent(new CustomEvent('avc:manual-recording-state', { detail: { recording: false, error: emptyMessage, retryAvailable: false, conversationId: context && context.conversationId } })); waiters.forEach(function (waiter) { waiter.reject(new Error(emptyMessage)); }); return; }
+        var chunk = { chunkId: 'voice-note-' + (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)),
+          seq: 1, blob: blob, mimeType: blob.type, size: blob.size, durationMs: durationMs, tStart: manualRecorderStartedAt };
+        manualFailedChunk = { chunk: chunk, context: context };
+        AVC.productVoiceDelivery.enqueue(chunk, context).then(function (message) {
+          manualFailedChunk = null; window.dispatchEvent(new CustomEvent('avc:manual-recording-state', { detail: { recording: false, saved: true, retryAvailable: false, conversationId: context && context.conversationId } })); waiters.forEach(function (waiter) { waiter.resolve(message); });
+        }).catch(function (error) { var errorMessage = error.message || String(error); window.dispatchEvent(new CustomEvent('avc:manual-recording-state', { detail: { recording: false, error: errorMessage, retryAvailable: !!manualFailedChunk, conversationId: context && context.conversationId } })); waiters.forEach(function (waiter) { waiter.reject(error); }); });
+      };
+      try {
+        recorder.start();
+        manualRecorderTimer = setTimeout(function () { if (recorder.state === 'recording') recorder.stop(); }, 10000);
+        window.dispatchEvent(new CustomEvent('avc:manual-recording-state', { detail: { recording: true, error: null, retryAvailable: false } }));
+        return true;
+      } catch (error) {
+        manualRecorder = null; stream.getTracks().forEach(function (track) { track.stop(); }); manualRecorderStream = null; throw error;
+      }
+    });
+  };
+  AVC.stopManualVoiceNote = function () {
+    if (!manualRecorder) return Promise.reject(new Error('No voice note is recording.'));
+    return new Promise(function (resolve, reject) {
+      manualStopWaiters.push({ resolve: resolve, reject: reject });
+      if (manualRecorder.state === 'recording') manualRecorder.stop();
+    });
+  };
+  AVC.retryFailedManualVoiceNote = function () {
+    if (!manualFailedChunk || !AVC.productVoiceDelivery) return Promise.reject(new Error('There is no unsaved voice note to retry.'));
+    var failed = manualFailedChunk;
+    return AVC.productVoiceDelivery.enqueue(failed.chunk, failed.context).then(function (message) { if (manualFailedChunk === failed) manualFailedChunk = null; return message; });
+  };
+  AVC.isManualVoiceRecording = function () { return !!manualRecorder; };
 
   function beforeHandoffApply(targetMode, appliedMode) {
     if (targetMode !== 'LIVE' || appliedMode !== 'ASYNC' || !automaticRecording ||
@@ -1474,7 +1535,7 @@
     logAudioDevices('microphone-ready');
 
     var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    ws = new WebSocket(scheme + location.host);
+    ws = new WebSocket(scheme + location.host + (AVC.webSocketPath || ''));
     updateExperimentControls();
 
     ws.onopen = function () {

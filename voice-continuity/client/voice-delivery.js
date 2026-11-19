@@ -113,14 +113,31 @@
         return store.listOutbox().then(function (records) {
           var remote = Object.create(null);
           (payload.messages || []).forEach(function (message) { remote[message.id] = message; });
-          return Promise.all(records.map(function (record) {
+          var localIds = Object.create(null);
+          records.forEach(function (record) { localIds[record.id] = true; });
+          var updates = records.map(function (record) {
             var serverMessage = remote[record.id];
             if (!serverMessage) return Promise.resolve();
             var state = serverMessage.state === 'delivered' ? 'delivered' : 'accepted';
             if (record.state === 'expired' || (record.state === state && record.deliveredAt === serverMessage.deliveredAt)) return Promise.resolve();
             return updateOutbox(record, { state: state, acceptedAt: serverMessage.acceptedAt,
               deliveredAt: serverMessage.deliveredAt, nextAttemptAt: 0 });
-          }));
+          });
+          var restore = (payload.messages || []).filter(function (message) { return !localIds[message.id]; }).map(function (message) {
+            // The server outbox is the durable record of accepted messages.
+            // Rehydrate sender history after browser storage was cleared so
+            // the UI timeline is not only the temporary upload queue.
+            return authenticatedFetch('/api/voice/messages/' + encodeURIComponent(message.id) + '/audio').then(function (response) {
+              if (!response.ok) throw new Error('Could not restore voice message ' + message.id + '.');
+              return response.blob();
+            }).then(function (blob) {
+              var restored = Object.assign({}, message, { blob: blob, state: message.state === 'delivered' ? 'delivered' : 'accepted',
+                attempts: 0, nextAttemptAt: 0, lastError: null, senderName: 'You',
+                recipientName: message.otherUser && message.otherUser.displayName || 'Contact' });
+              return store.putOutbox(restored).then(function () { emit('outbox-updated', restored); });
+            });
+          });
+          return Promise.all(updates.concat(restore));
         });
       });
     }

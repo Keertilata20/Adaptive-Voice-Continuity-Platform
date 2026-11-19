@@ -4,11 +4,11 @@ import react from '@vitejs/plugin-react';
 
 const backend = 'http://127.0.0.1:3000';
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(() => ({
   root: fileURLToPath(new URL('./client', import.meta.url)),
-  // In dev the physical /foundation directory is served under the same URL;
-  // production assets are rooted beneath Node's /foundation/ mount.
-  base: command === 'serve' ? '/' : '/foundation/',
+  // The integrated React product runs at the Node/Vite root. The legacy
+  // communication engine is loaded separately through /__avcp_legacy/.
+  base: '/',
   plugins: [
     react(),
     {
@@ -30,6 +30,9 @@ export default defineConfig(({ command }) => ({
     host: '127.0.0.1',
     proxy: {
       '/api': { target: backend, changeOrigin: true },
+      // Load the existing communication engine at the same dev origin so the
+      // React service adapter can use a strict, same-origin message channel.
+      '/__avcp_legacy': { target: backend, changeOrigin: true },
       // The existing signaling server accepts WebSocket upgrades on any path.
       // The legacy app continues to connect at '/', unchanged.
       '/__avcp_ws': { target: backend.replace('http:', 'ws:'), ws: true },

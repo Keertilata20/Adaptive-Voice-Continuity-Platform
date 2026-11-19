@@ -80,7 +80,14 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
     await new Promise(resolve => setTimeout(resolve, 25));
   }
   const port = Number(output.match(/localhost:(\d+)/)[1]), base = 'http://127.0.0.1:' + port;
-  assert.equal((await fetch(base + '/')).status, 200);
+  const appResponse = await fetch(base + '/');
+  assert.equal(appResponse.status, 200);
+  assert.match(await appResponse.text(), /AVCP — Voice, kept together/);
+  const engineResponse = await fetch(base + '/__avcp_legacy/index.html?runtime=1');
+  assert.equal(engineResponse.status, 200);
+  const engineHtml = await engineResponse.text();
+  assert.match(engineHtml, /legacy-runtime-bridge\.js/);
+  assert.equal((await fetch(base + '/__avcp_legacy/product-app.js')).status, 200);
   const foundationResponse = await fetch(base + '/foundation/');
   assert.equal(foundationResponse.status, 200);
   assert.match(foundationResponse.headers.get('content-type'), /text\/html/);
@@ -89,7 +96,10 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   assert.equal((await fetch(base + bundlePath)).status, 200);
   const routeResponse = await fetch(base + '/foundation/research', { headers: { Accept: 'text/html' } });
   assert.equal(routeResponse.status, 200);
-  assert.match(await routeResponse.text(), /AVCP — Foundation preview/);
+  assert.match(await routeResponse.text(), /AVCP — Voice, kept together/);
+  const productRouteResponse = await fetch(base + '/research', { headers: { Accept: 'text/html' } });
+  assert.equal(productRouteResponse.status, 200);
+  assert.match(await productRouteResponse.text(), /AVCP — Voice, kept together/);
   const tokenA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', tokenB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   async function api(route, token, method, body) {
     const response = await fetch(base + route, { method: method || 'GET', headers: Object.assign(token ? { Authorization: 'Bearer ' + token } : {}, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });

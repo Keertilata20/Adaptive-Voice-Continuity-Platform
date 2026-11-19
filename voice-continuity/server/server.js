@@ -306,8 +306,24 @@ const httpServer = http.createServer(function (req, res) {
     return;
   }
   if (urlPath.startsWith('/api/')) { handleApi(req, res, urlPath); return; }
-  // The React foundation is served from a separate build path. The legacy app
-  // remains the home page, and API/WebSocket routing keeps its existing paths.
+  // Keep the existing communication runtime available to the React shell in
+  // its persistent same-origin frame. Serve original client files directly;
+  // the public root now serves the integrated React application.
+  if (urlPath.startsWith('/__avcp_legacy/')) {
+    const legacyPath = urlPath.slice('/__avcp_legacy'.length);
+    const filePath = path.resolve(CLIENT_DIR, '.' + legacyPath);
+    const relativePath = path.relative(CLIENT_DIR, filePath);
+    if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end('Forbidden'); return;
+    }
+    fs.readFile(filePath, function (err, data) {
+      if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+      res.end(data);
+    });
+    return;
+  }
+  // Compatibility route for links created during the foundation milestone.
   if (urlPath === '/foundation') urlPath = '/foundation/';
   if (urlPath.startsWith('/foundation/')) {
     const suffix = urlPath.slice('/foundation/'.length);
@@ -341,14 +357,21 @@ const httpServer = http.createServer(function (req, res) {
     });
     return;
   }
-  if (urlPath === '/') urlPath = '/index.html';
 
-  const filePath = path.resolve(CLIENT_DIR, '.' + urlPath);
-  const relativePath = path.relative(CLIENT_DIR, filePath);
-  if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' });
-    res.end('Forbidden');
-    return;
+  const distDir = path.join(CLIENT_DIR, 'dist');
+  let filePath;
+  if (urlPath.startsWith('/assets/')) {
+    filePath = path.resolve(distDir, '.' + urlPath);
+  } else if (urlPath === '/' || (req.headers.accept || '').includes('text/html') && !path.extname(urlPath)) {
+    filePath = path.join(distDir, 'foundation', 'index.html');
+  } else {
+    // Retain original static resources such as the manifest and app icon.
+    filePath = path.resolve(CLIENT_DIR, '.' + urlPath);
+  }
+  const staticRoot = urlPath.startsWith('/assets/') ? distDir : urlPath === '/' || (req.headers.accept || '').includes('text/html') && !path.extname(urlPath) ? distDir : CLIENT_DIR;
+  const relativeStaticPath = path.relative(staticRoot, filePath);
+  if (relativeStaticPath.startsWith('..') || path.isAbsolute(relativeStaticPath)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end('Forbidden'); return;
   }
 
   fs.readFile(filePath, function (err, data) {

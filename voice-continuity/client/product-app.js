@@ -9,8 +9,15 @@
   var socket = null, reconnectTimer = null, contacts = [], selected = null, incoming = null, active = null;
   var online = Object.create(null), suppressNextHangup = false, toastTimer = null, callStarted = null, durationTimer = null;
   var delivery = null, deliveryTimer = null, timelineUrls = [], deliveryReady = false;
+  var appliedMode = 'LIVE', peerMode = 'unknown', recordingActive = false, muted = false,
+    manualVoiceRecording = false, manualVoiceError = null, manualVoiceCanRetry = false,
+    manualVoiceFailureConversationId = null;
+  var voiceSnapshot = [], snapshotRevision = 0;
   var microphoneTestHandle = null, microphoneTestContext = null, microphoneTestFrame = 0,
-    microphoneSampleUrl = null, microphoneSampleRecorder = null, microphoneSampleTimer = null;
+    microphoneSampleUrl = null, microphoneSampleRecorder = null, microphoneSampleTimer = null,
+    microphoneTestActive = false, microphoneTestLevel = 0, microphoneTestDetected = false,
+    microphoneTestStarting = false, microphoneTestGeneration = 0, microphoneTestError = null,
+    microphoneTestSampleRecording = false, microphoneTestLastPublish = 0;
 
   function toast(message) {
     var el = $('toast'); el.textContent = message; el.classList.add('show');
@@ -19,6 +26,53 @@
   function request(path, method, body) {
     return fetch(path, { method: method || 'GET', headers: Object.assign({ 'Authorization': 'Bearer ' + token }, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined })
       .then(function (res) { return res.json().then(function (data) { if (!res.ok) throw new Error(data.error || 'Request failed.'); return data; }); });
+  }
+  function readHistory() { try { return JSON.parse(localStorage.getItem(historyKey) || '[]'); } catch (_) { return []; } }
+  function buildProductSnapshot() {
+    var call = null;
+    if (active) {
+      var phase = active.serverStatus === 'reconnecting' || (active.startedAt && !active.mediaConnected) ? 'reconnecting' :
+        active.mediaConnected && active.serverStatus === 'active' ? 'live' :
+        active.serverStatus === 'ringing' || !active.startedAt && !active.mediaConnected ? 'outgoing' : 'connecting';
+      call = { phase: phase, callId: active.id, conversationId: active.conversationId || null,
+        peerName: active.person && active.person.displayName || null, peerId: active.person && active.person.id || null,
+        startedAt: active.startedAt || null, serverClockOffset: active.serverClockOffset || 0,
+        mediaHealthy: active.mediaConnected === true,
+        appliedMode: appliedMode, peerMode: peerMode, recording: recordingActive,
+        continuityEnabled: active.continuityEnabled === true, muted: muted };
+    }
+    return { serverConnection: socket && socket.readyState === WebSocket.OPEN ? 'online' : 'offline',
+      profileName: AVC.productUserName || localStorage.getItem(nameKey) || null,
+      needsProfile: !localStorage.getItem(nameKey),
+      contacts: contacts.map(function (person) { return Object.assign({}, person, { online: !!online[person.id] }); }),
+      selectedContactId: selected && selected.id || null, call: call,
+      incoming: incoming ? { callId: incoming.call.id, conversationId: incoming.call.conversationId || null,
+        peerId: incoming.person.id, peerName: incoming.person.displayName,
+        continuityAvailable: incoming.call.callerContinuity === true } : null,
+      calls: readHistory().slice(0, 30), voiceMessages: voiceSnapshot.slice(),
+      manualVoiceRecording: manualVoiceRecording, manualVoiceError: manualVoiceError,
+      manualVoiceCanRetry: manualVoiceCanRetry,
+      manualVoiceFailureConversationId: manualVoiceFailureConversationId,
+      audioTest: { active: microphoneTestActive, level: microphoneTestLevel, detected: microphoneTestDetected,
+        recordingSample: microphoneTestSampleRecording, error: microphoneTestError },
+      invitationCode: $('inviteCode') ? $('inviteCode').value || null : null,
+      continuityStorageReady: deliveryReady };
+  }
+  function publishProductState(refreshMessages) {
+    var revision = ++snapshotRevision;
+    function emit() { window.dispatchEvent(new CustomEvent('avcp:product-state', { detail: buildProductSnapshot() })); }
+    if (refreshMessages && delivery && selected && selected.conversationId) {
+      delivery.listForConversation(selected.conversationId).then(function (messages) {
+        if (revision !== snapshotRevision) return;
+        voiceSnapshot = messages.map(function (message) { return { id: message.id, direction: message.direction,
+          state: message.state, durationMs: message.durationMs || 0, createdAt: message.createdAt || message.acceptedAt || 0,
+          senderName: message.senderName || null, lastError: message.lastError || null,
+          hasAudio: !!message.blob && message.state !== 'expired' }; });
+        emit();
+      }).catch(emit);
+      return;
+    }
+    emit();
   }
   function initials(name) { return String(name || '?').trim().split(/\s+/).slice(0, 2).map(function (part) { return part.charAt(0); }).join('').toUpperCase() || '?'; }
   function renderContacts() {
@@ -98,6 +152,7 @@
       if (event.type === 'storage-error') toast('Voice queue storage error: ' + (event.message && event.message.lastError || 'check browser storage'));
       if (event.type === 'network-error') $('productCallState').textContent = 'Voice delivery will retry when this device reconnects.';
       renderTimeline();
+      publishProductState(true);
     } });
     AVC.productVoiceDelivery = delivery;
     delivery.prepare().then(function () { deliveryReady = true; AVC.continuityStorageReady = true; renderSelected(); })
@@ -113,6 +168,7 @@
   }
   function setOnline(ok) {
     $('connectionDot').classList.toggle('online', ok); $('connectionLabel').textContent = ok ? 'Ready to call' : 'Reconnecting…'; renderSelected();
+    publishProductState(false);
   }
   function updateCallStatus() {
     if (!active) return;
@@ -168,17 +224,18 @@
     clearTimeout(reconnectTimer);
     if (socket && socket.readyState < WebSocket.CLOSING) { socket.onclose = null; socket.close(); }
     var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    socket = new WebSocket(scheme + location.host);
+    socket = new WebSocket(scheme + location.host + (AVC.webSocketPath || ''));
     socket.onopen = function () { socket.send(JSON.stringify({ type: 'product-auth', token: token, lobby: true })); };
     socket.onmessage = function (event) {
       var msg; try { msg = JSON.parse(event.data); } catch (_) { return; }
       if (msg.type === 'product-ready') { contacts = msg.contacts || contacts; renderContacts(); setOnline(true); }
-      else if (msg.type === 'presence') { online[msg.userId] = !!msg.online; renderContacts(); }
-      else if (msg.type === 'contact-added') { request('/api/me').then(function (data) { contacts = data.contacts || []; renderContacts(); toast('You are now paired with ' + msg.contact.displayName + '.'); }); }
+      else if (msg.type === 'presence') { online[msg.userId] = !!msg.online; renderContacts(); publishProductState(false); }
+      else if (msg.type === 'contact-added') { request('/api/me').then(function (data) { contacts = data.contacts || []; renderContacts(); publishProductState(false); toast('You are now paired with ' + msg.contact.displayName + '.'); }); }
       else if (msg.type === 'call-incoming') {
         if (active || incoming) { socket.send(JSON.stringify({ type: 'call-reject', callId: msg.call.id, reason: 'busy' })); return; }
         $('incomingContinuityConsent').checked = false;
         incoming = { call: msg.call, person: msg.caller }; $('acceptBtn').disabled = false; $('incomingTitle').textContent = msg.caller.displayName + ' is calling'; $('incomingAvatar').textContent = initials(msg.caller.displayName); $('incomingOverlay').classList.add('show');
+        publishProductState(false);
       } else if (msg.type === 'call-accepted') {
         if (active && active.id === msg.call.id) {
           var combinedConsent = active.localContinuity && msg.call.recipientContinuity === true;
@@ -190,6 +247,7 @@
           $('incomingOverlay').classList.remove('show'); incoming = null;
           beginMedia(msg.call.id, msg.call.room, person, msg.call.conversationId,
             localConsent && deliveryReady && msg.call.callerContinuity === true);
+          publishProductState(false);
         }
       } else if (msg.type === 'call-ended') {
         if (incoming && incoming.call.id === msg.callId) { $('incomingOverlay').classList.remove('show'); addHistory(incoming.person.displayName, ['rejected', 'busy', 'cancelled'].includes(msg.reason) ? msg.reason : 'missed'); incoming = null; }
@@ -200,11 +258,13 @@
         if (Number.isFinite(msg.serverNow)) active.serverClockOffset = msg.serverNow - Date.now();
         updateCallStatus();
         refreshAudioSettings();
+        publishProductState(false);
       } else if (msg.type === 'call-reconnecting' && active && active.id === msg.callId) {
         active.serverStatus = 'reconnecting'; active.mediaConnected = false;
         if (Number.isFinite(msg.serverNow)) active.serverClockOffset = msg.serverNow - Date.now();
         updateCallStatus();
         refreshAudioSettings();
+        publishProductState(false);
       } else if (msg.type === 'voice-available' || msg.type === 'voice-status') {
         if (delivery) delivery.sync();
       }
@@ -231,9 +291,11 @@
     clearInterval(durationTimer);
     durationTimer = setInterval(updateCallStatus, 1000);
     $('joinBtn').click();
+    publishProductState(false);
   }
   function endProductCall(reason, remote) {
     if (!active) return;
+    if (microphoneTestActive || microphoneTestStarting || microphoneTestSampleRecording) stopMicrophoneTest();
     var old = active; active = null; AVC.productCall = null; AVC.continuityEnabled = false; clearInterval(durationTimer); durationTimer = null;
     callStarted = null;
     if (!remote && socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'call-end', callId: old.id, reason: reason }));
@@ -242,17 +304,25 @@
     $('callStatusText').textContent = reason === 'connection-failed' ? 'The call could not connect. Check both connections and try again.' : reason === 'cancelled' ? 'Call cancelled.' : 'Live voice calls work while both people have AVCP open.'; $('callSummary').hidden = !selected; $('homeWelcome').hidden = !!selected;
     $('muteBtn').disabled = true; addHistory(old.person.displayName, reason); renderSelected();
     $('continuityConsent').checked = false;
+    recordingActive = false; appliedMode = 'LIVE'; peerMode = 'unknown'; publishProductState(true);
   }
-  function startCall() {
+  function startCall(contactId, requestedContinuity) {
+    if (microphoneTestStarting || microphoneTestSampleRecording) return Promise.resolve({ accepted: false, message: 'Finish the microphone test sample before starting a call.' });
+    if (microphoneTestActive) stopMicrophoneTest();
+    if (manualVoiceRecording || AVC.isManualVoiceRecording && AVC.isManualVoiceRecording()) return Promise.resolve({ accepted: false, message: 'Finish recording the voice note before starting a call.' });
+    if (contactId) selected = contacts.find(function (person) { return person.id === contactId; }) || selected;
     if (!selected) return;
     $('callBtn').disabled = true; $('callStatusText').textContent = 'Calling ' + selected.displayName + '…';
-    var consent = $('continuityConsent').checked && deliveryReady;
+    var consent = (typeof requestedContinuity === 'boolean' ? requestedContinuity : $('continuityConsent').checked) && deliveryReady;
     request('/api/calls', 'POST', { contactId: selected.id, continuityEnabled: consent }).then(function (data) {
       active = { id: data.call.id, room: data.call.room, conversationId: data.call.conversationId,
+        serverStatus: 'ringing', startedAt: null, mediaConnected: false,
         localContinuity: consent, continuityEnabled: false, person: Object.assign({}, data.call.contact, { conversationId: data.call.conversationId }) };
       $('activeName').textContent = selected.displayName; $('callAvatar').textContent = initials(selected.displayName); $('activeStatus').textContent = 'Ringing…'; $('callbar').classList.add('show'); $('callSummary').hidden = true; $('homeWelcome').hidden = true;
       $('callStatusText').textContent = 'Waiting for ' + selected.displayName + ' to answer.';
-    }).catch(function (err) { toast(err.message); $('callStatusText').textContent = 'Call could not be started.'; }).finally(renderSelected);
+      publishProductState(false);
+      return { accepted: true, callId: data.call.id };
+    }).catch(function (err) { toast(err.message); $('callStatusText').textContent = 'Call could not be started.'; publishProductState(false); return { accepted: false, message: err.message }; }).finally(renderSelected);
   }
   function openAudioSettings() {
     $('audioSettingsOverlay').hidden = false; $('audioSettingsOverlay').classList.add('show'); refreshAudioSettings();
@@ -320,6 +390,7 @@
     }).catch(function (error) { $('audioInputHelp').textContent = 'Could not list audio devices: ' + error.message; });
   }
   function stopMicrophoneTest() {
+    microphoneTestGeneration += 1; microphoneTestStarting = false;
     if (microphoneSampleRecorder && microphoneSampleRecorder.state === 'recording') microphoneSampleRecorder.stop();
     clearTimeout(microphoneSampleTimer); microphoneSampleTimer = null;
     if (microphoneTestFrame) cancelAnimationFrame(microphoneTestFrame);
@@ -330,18 +401,27 @@
     $('microphoneLevel').style.width = '0%'; $('microphoneLevel').parentNode.setAttribute('aria-valuenow', '0');
     $('stopMicrophoneTest').disabled = true; $('startMicrophoneTest').disabled = false;
     $('microphoneTestStatus').textContent = 'Microphone test stopped.';
+    microphoneTestActive = false; microphoneTestLevel = 0; microphoneTestDetected = false;
+    microphoneTestError = null; microphoneTestLastPublish = 0; publishProductState(false);
   }
   function startMicrophoneTest() {
-    if (microphoneSampleRecorder) return;
+    if (microphoneSampleRecorder) return Promise.reject(new Error('Finish the microphone sample before restarting the test.'));
     stopMicrophoneTest();
-    if (!AVC.startMicrophoneTest) return;
+    var generation = ++microphoneTestGeneration;
+    if (!AVC.startMicrophoneTest) return Promise.reject(new Error('Microphone testing is unavailable.'));
     var AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) { $('microphoneTestStatus').textContent = 'Live input visualization is not supported by this browser.'; return; }
+    if (!AudioContextClass) { $('microphoneTestStatus').textContent = 'Live input visualization is not supported by this browser.'; microphoneTestError = $('microphoneTestStatus').textContent; publishProductState(false); return Promise.reject(new Error(microphoneTestError)); }
     try {
       microphoneTestContext = new AudioContextClass();
       if (microphoneTestContext.state === 'suspended') microphoneTestContext.resume().catch(function () {});
-    } catch (error) { $('microphoneTestStatus').textContent = error.message; return; }
-    AVC.startMicrophoneTest().then(function (handle) {
+    } catch (error) { $('microphoneTestStatus').textContent = error.message; microphoneTestError = error.message; publishProductState(false); return Promise.reject(error); }
+    microphoneTestStarting = true;
+    return AVC.startMicrophoneTest().then(function (handle) {
+      microphoneTestStarting = false;
+      if (generation !== microphoneTestGeneration) {
+        if (AVC.stopMicrophoneTest) AVC.stopMicrophoneTest(handle);
+        return false;
+      }
       microphoneTestHandle = handle;
       var track = handle.stream.getAudioTracks()[0];
       if (!track) throw new Error('No microphone audio track is available.');
@@ -354,12 +434,44 @@
         analyser.getByteTimeDomainData(samples);
         var sum = 0; for (var i = 0; i < samples.length; i++) { var value = (samples[i] - 128) / 128; sum += value * value; }
         var rms = Math.sqrt(sum / samples.length), percent = Math.max(0, Math.min(100, Math.round(rms * 320)));
+        microphoneTestLevel = percent; microphoneTestDetected = rms > 0.012; microphoneTestActive = true; microphoneTestError = null;
         $('microphoneLevel').style.width = percent + '%'; $('microphoneLevel').parentNode.setAttribute('aria-valuenow', String(percent));
-        $('microphoneTestStatus').textContent = rms > 0.012 ? 'Microphone input detected.' : 'Waiting for microphone input…';
+        $('microphoneTestStatus').textContent = microphoneTestDetected ? 'Microphone input detected.' : 'Waiting for microphone input…';
+        if (Date.now() - microphoneTestLastPublish >= 250) { microphoneTestLastPublish = Date.now(); publishProductState(false); }
         microphoneTestFrame = requestAnimationFrame(drawLevel);
       }
-      drawLevel(); refreshAudioSettings();
-    }).catch(function (error) { stopMicrophoneTest(); $('microphoneTestStatus').textContent = error.message; toast(error.message); });
+      microphoneTestActive = true; drawLevel(); refreshAudioSettings(); publishProductState(false); return true;
+    }).catch(function (error) { microphoneTestStarting = false; stopMicrophoneTest(); $('microphoneTestStatus').textContent = error.message; microphoneTestError = error.message; publishProductState(false); toast(error.message); throw error; });
+  }
+  function recordProductMicrophoneSample() {
+    var state = audioSnapshot();
+    if (microphoneTestStarting || microphoneTestSampleRecording || !(AVC.canRecordMicrophoneTest && AVC.canRecordMicrophoneTest()) || state.recording || state.recorderStopping || state.hasCall && (!state.mediaConnected || state.appliedMode !== 'LIVE' || state.transitionPending)) return Promise.reject(new Error('Sample recording is paused while voice continuity or an audio transition is active.'));
+    if (!window.MediaRecorder) return Promise.reject(new Error('Short microphone recording is not supported by this browser.'));
+    var existing = microphoneTestHandle;
+    var acquire = existing ? Promise.resolve(existing) : AVC.startMicrophoneTest();
+    return acquire.then(function (handle) {
+      return new Promise(function (resolve, reject) {
+        var chunks = [], settled = false, recorder;
+        function finish(error, blob) {
+          if (settled) return; settled = true; clearTimeout(microphoneSampleTimer); microphoneSampleTimer = null;
+          microphoneSampleRecorder = null; microphoneTestSampleRecording = false; publishProductState(false);
+          if (!existing && AVC.stopMicrophoneTest) AVC.stopMicrophoneTest(handle);
+          if (error) reject(error); else resolve(blob);
+        }
+        try { recorder = new MediaRecorder(handle.stream); }
+        catch (error) { finish(error); return; }
+        microphoneSampleRecorder = recorder; microphoneTestSampleRecording = true; publishProductState(false);
+        recorder.ondataavailable = function (event) { if (event.data && event.data.size) chunks.push(event.data); };
+        recorder.onerror = function () { try { if (recorder.state === 'recording') recorder.stop(); } catch (_) {} finish(new Error('The microphone sample could not be recorded.')); };
+        recorder.onstop = function () {
+          var blob = new Blob(chunks, { type: chunks[0] && chunks[0].type || recorder.mimeType || 'audio/webm' });
+          if (!blob.size) finish(new Error('The browser returned an empty sample.'));
+          else finish(null, blob);
+        };
+        try { recorder.start(); microphoneSampleTimer = setTimeout(function () { if (recorder.state === 'recording') recorder.stop(); }, 5000); }
+        catch (error) { finish(error); }
+      });
+    });
   }
   function recordMicrophoneSample() {
     if (!(AVC.canRecordMicrophoneTest && AVC.canRecordMicrophoneTest())) {
@@ -394,7 +506,7 @@
     request('/api/profile', 'POST', { token: token, displayName: savedName }).then(loadMe).catch(function (err) { toast(err.message); });
   }
   function loadMe() {
-    request('/api/me').then(function (data) {
+    return request('/api/me').then(function (data) {
       $('identityLabel').textContent = data.user.displayName + ' · guest';
       AVC.productUserName = data.user.displayName;
       contacts = data.contacts || []; renderContacts(); renderSelected(); connectLobby();
@@ -406,7 +518,9 @@
       }
       $('identityLabel').title = 'Click to change your display name'; $('identityLabel').style.cursor = 'pointer';
       startVoiceDelivery();
-    }).catch(function (err) { toast(err.message); });
+      publishProductState(true);
+      return data;
+    }).catch(function (err) { toast(err.message); publishProductState(false); throw err; });
   }
   $('nameForm').addEventListener('submit', function (event) {
     event.preventDefault(); var name = $('displayNameInput').value.trim(); if (!name) return;
@@ -472,21 +586,26 @@
       $('productCallState').textContent = 'Microphone unavailable. Allow microphone access, then refresh within the reconnect window to rejoin this call.';
       toast('Allow microphone access and refresh to rejoin the existing call.');
     } else $('activeStatus').textContent = text;
+    publishProductState(false);
   });
   window.addEventListener('avc:mode-state', function (event) {
     if (!active || !event.detail) return;
+    appliedMode = event.detail.localMode || appliedMode; peerMode = event.detail.peerMode || 'unknown';
     $('callLocalMode').textContent = 'You → ' + active.person.displayName + ': ' + event.detail.localMode;
     $('callPeerMode').textContent = active.person.displayName + ' → you: ' + (event.detail.peerMode || 'unknown');
+    publishProductState(false);
   });
   window.addEventListener('avc:applied-mode', function (event) {
     if (!active) return;
+    appliedMode = event.detail && event.detail.mode || appliedMode;
     $('callLocalMode').textContent = 'You → ' + active.person.displayName + ': ' + event.detail.mode;
     $('productCallState').textContent = event.detail.mode === 'ASYNC' ?
       'Live audio is paused. Recording short voice chunks for delivery; chunk boundaries may have small gaps.' :
       'LIVE audio restored. Any pending voice chunks will keep delivering.';
     refreshAudioSettings();
+    publishProductState(false);
   });
-  window.addEventListener('avc:recording-state', function (event) { $('recordingLive').classList.toggle('show', !!event.detail && !!active); refreshAudioSettings(); });
+  window.addEventListener('avc:recording-state', function (event) { recordingActive = !!event.detail; $('recordingLive').classList.toggle('show', recordingActive && !!active); refreshAudioSettings(); publishProductState(false); });
   window.addEventListener('avc:policy-proposal', function (event) {
     if (!active) return;
     if (event.detail.mode === 'ASYNC' && !event.detail.continuityEnabled) {
@@ -503,10 +622,163 @@
     if (!active) return;
     $('productCallState').textContent = String(event.detail || 'Voice continuity could not start.');
     toast(String(event.detail || 'Voice continuity could not start.'));
+    publishProductState(false);
   });
   window.addEventListener('avc:hangup', function () { if (active && !suppressNextHangup) endProductCall('ended', false); });
   window.addEventListener('avc:media-ready', refreshAudioSettings);
   window.addEventListener('avc:audio-settings-applied', refreshAudioSettings);
+  window.addEventListener('avc:manual-recording-state', function (event) {
+    var detail = event.detail || {};
+    manualVoiceRecording = detail.recording === true;
+    manualVoiceError = detail.error || null;
+    manualVoiceCanRetry = detail.retryAvailable === true;
+    manualVoiceFailureConversationId = detail.error ? detail.conversationId || manualVoiceFailureConversationId : null;
+    publishProductState(true);
+  });
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', refreshAudioSettings);
+
+  function saveDisplayName(name) {
+    name = String(name || '').trim();
+    if (!name || name.length > 48) return Promise.reject(new Error('Enter a name between 1 and 48 characters.'));
+    localStorage.setItem(nameKey, name); $('displayNameInput').value = name; $('nameOverlay').classList.remove('show');
+    return request('/api/profile', 'POST', { token: token, displayName: name }).then(loadMe);
+  }
+  function selectContact(contactId) {
+    selected = contacts.find(function (person) { return person.id === contactId; }) || null;
+    renderContacts(); renderSelected(); publishProductState(true);
+    return !!selected;
+  }
+  function createInvitation() {
+    return request('/api/invitations', 'POST', {}).then(function (data) {
+      $('inviteCode').value = data.code; $('invitePanel').hidden = false; publishProductState(false); return data.code;
+    });
+  }
+  function revokeInvitation(code) {
+    return request('/api/invitations/' + encodeURIComponent(code || $('inviteCode').value), 'DELETE').then(function () {
+      $('invitePanel').hidden = true; $('inviteCode').value = ''; publishProductState(false); return true;
+    });
+  }
+  function pairWithCode(code) {
+    return request('/api/pair', 'POST', { code: String(code || '').trim() }).then(function (data) {
+      contacts = data.contacts || []; selected = data.contact || selected; $('pairCode').value = '';
+      renderContacts(); renderSelected(); publishProductState(true); return data;
+    });
+  }
+  function acceptIncoming(callId, continuityEnabled) {
+    if (microphoneTestStarting || microphoneTestSampleRecording) return false;
+    if (microphoneTestActive) stopMicrophoneTest();
+    if (!incoming || incoming.call.id !== callId || !socket || socket.readyState !== WebSocket.OPEN) return false;
+    $('incomingContinuityConsent').checked = continuityEnabled === true;
+    socket.send(JSON.stringify({ type: 'call-accept', callId: incoming.call.id,
+      continuityEnabled: continuityEnabled === true && deliveryReady }));
+    $('acceptBtn').disabled = true; $('incomingTitle').textContent = 'Connecting…'; publishProductState(false); return true;
+  }
+  function declineIncoming(callId) {
+    if (!incoming || incoming.call.id !== callId) return false;
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'call-reject', callId: incoming.call.id, reason: 'rejected' }));
+    $('incomingOverlay').classList.remove('show'); addHistory(incoming.person.displayName, 'rejected'); incoming = null;
+    publishProductState(true); return true;
+  }
+  function endActiveCall(callId) {
+    if (!active || active.id !== callId) return false;
+    endProductCall(active.serverStatus === 'ringing' ? 'cancelled' : 'ended', false); return true;
+  }
+  function setMutedState(value) {
+    muted = !!value; window.dispatchEvent(new CustomEvent('avc:mute-request', { detail: muted })); publishProductState(false); return true;
+  }
+  function audioSnapshot() {
+    var state = AVC.audioSettingsState ? AVC.audioSettingsState() : {};
+    return { preferences: AVC.getAudioPreference ? AVC.getAudioPreference() : {},
+      supported: Object.assign({}, state.supported || {}, { microphoneTest: !!(window.AudioContext || window.webkitAudioContext),
+        microphoneSample: !!window.MediaRecorder }), effective: state.effective || {},
+      recording: !!state.recording, recorderStopping: !!state.recorderStopping,
+      mediaConnected: !!state.mediaConnected, appliedMode: state.appliedMode || 'unknown',
+      transitionPending: !!state.transitionPending, hasCall: !!state.hasCall };
+  }
+  AVC.productApp = {
+    getSnapshot: buildProductSnapshot,
+    subscribe: function (listener) {
+      var handler = function (event) { listener(event.detail); };
+      window.addEventListener('avcp:product-state', handler);
+      listener(buildProductSnapshot());
+      return function () { window.removeEventListener('avcp:product-state', handler); };
+    },
+    commands: {
+      saveDisplayName: saveDisplayName, selectContact: selectContact,
+      createInvitation: createInvitation, revokeInvitation: revokeInvitation, pairWithCode: pairWithCode,
+      startCall: startCall, acceptCall: acceptIncoming, declineCall: declineIncoming,
+      endCall: endActiveCall, setMuted: setMutedState,
+      retryVoice: function (id) { return delivery ? delivery.retry(id) : Promise.reject(new Error('Voice delivery is not ready.')); },
+      deleteVoice: function (id) { return delivery ? delivery.deleteMessage(id) : Promise.reject(new Error('Voice delivery is not ready.')); },
+      getVoiceAudio: function (id) {
+        if (!delivery || !selected || !selected.conversationId) return Promise.reject(new Error('Select a conversation first.'));
+        return delivery.listForConversation(selected.conversationId).then(function (messages) {
+          var message = messages.find(function (item) { return item.id === id; });
+          if (!message || !message.blob) throw new Error('The audio for this voice message is unavailable.');
+          return message.blob;
+        });
+      },
+      refreshVoice: function () { return delivery ? delivery.sync() : Promise.resolve(); },
+      startVoiceNote: function (conversationId) {
+        var contact = contacts.find(function (person) { return person.conversationId === conversationId; });
+        if (!contact || !selected || selected.conversationId !== conversationId) return Promise.reject(new Error('Select a paired conversation before recording a voice note.'));
+        if (manualVoiceCanRetry) return Promise.reject(new Error('Retry saving the previous voice note before recording another one.'));
+        if (!deliveryReady || !AVC.startManualVoiceNote) return Promise.reject(new Error('Voice note storage is not ready.'));
+        manualVoiceError = null;
+        manualVoiceCanRetry = false;
+        manualVoiceFailureConversationId = null;
+        return AVC.startManualVoiceNote({ conversationId: conversationId, callId: null,
+          senderName: AVC.productUserName || 'You', recipientName: contact.displayName }).then(function (started) {
+          manualVoiceRecording = started === true; publishProductState(false); return started;
+        });
+      },
+      stopVoiceNote: function () { return AVC.stopManualVoiceNote ? AVC.stopManualVoiceNote() : Promise.reject(new Error('Voice note recording is unavailable.')); },
+      retryVoiceNote: function (conversationId) {
+        if (!manualVoiceCanRetry || !AVC.retryFailedManualVoiceNote) return Promise.reject(new Error('There is no saved voice note waiting to retry.'));
+        if (!conversationId || conversationId !== manualVoiceFailureConversationId) return Promise.reject(new Error('Return to the conversation where this voice note was recorded to retry it.'));
+        manualVoiceError = null;
+        manualVoiceCanRetry = false;
+        return AVC.retryFailedManualVoiceNote().then(function (message) { manualVoiceError = null; manualVoiceCanRetry = false; manualVoiceFailureConversationId = null; publishProductState(true); return message; }).catch(function (error) {
+          manualVoiceError = error.message || String(error); manualVoiceCanRetry = true; publishProductState(false); throw error;
+        });
+      },
+      showResearch: function (visible) {
+        var details = document.querySelector('details.research');
+        if (!details) return false;
+        var style = document.getElementById('react-research-workspace-style');
+        if (visible) {
+          if (!style) {
+            style = document.createElement('style'); style.id = 'react-research-workspace-style';
+            style.textContent = 'body.react-research-workspace>*:not(details.research){display:none!important}body.react-research-workspace{background:#eee5d7!important}body.react-research-workspace details.research{position:fixed;inset:0;z-index:1;max-width:none;margin:0;padding:20px 24px 28px;overflow:auto;background:#eee5d7;color:#242a25}body.react-research-workspace details.research>summary{display:none}';
+            document.head.appendChild(style);
+          }
+          document.body.classList.add('react-research-workspace'); details.open = true;
+        } else { document.body.classList.remove('react-research-workspace'); details.open = false; if (style) style.remove(); }
+        return true;
+      },
+      getAudioSettings: function () { return audioSnapshot(); },
+      enumerateAudioDevices: function () {
+        var controller = AVC.audioDeviceControllerInstance;
+        return controller && controller.enumerate ? controller.enumerate().then(function (devices) {
+          function clean(list) { return list.map(function (device) { return { deviceId: device.deviceId || '', label: device.label || '', kind: device.kind }; }); }
+          return { inputs: clean(devices.inputs || []), outputs: clean(devices.outputs || []), capabilities: devices.capabilities || {} };
+        }) : Promise.resolve({ inputs: [], outputs: [], capabilities: {} });
+      },
+      selectMicrophone: function (deviceId) { return AVC.changeMicrophone ? AVC.changeMicrophone(deviceId) : Promise.reject(new Error('Microphone selection is unavailable.')); },
+      selectOutput: function (deviceId) { return AVC.changeAudioOutput ? AVC.changeAudioOutput(deviceId) : Promise.reject(new Error('Speaker selection is unavailable.')); },
+      setAudioProcessing: function (name, enabled) { return AVC.changeAudioProcessing ? AVC.changeAudioProcessing(name, enabled) : Promise.reject(new Error('Audio processing settings are unavailable.')); },
+      startMicrophoneTest: function () {
+        var state = audioSnapshot();
+        if (state.recording || state.recorderStopping || state.hasCall && (state.appliedMode !== 'LIVE' || state.transitionPending)) {
+          return Promise.reject(new Error('Microphone testing is paused while voice recording or an audio transition is active.'));
+        }
+        return startMicrophoneTest();
+      },
+      stopMicrophoneTest: function () { stopMicrophoneTest(); return true; },
+      recordMicrophoneSample: recordProductMicrophoneSample,
+      renameIdentity: saveDisplayName
+    }
+  };
+  publishProductState(false);
   renderHistory(); initializeProfile();
 })();
