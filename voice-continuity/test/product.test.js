@@ -81,6 +81,15 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   }
   const port = Number(output.match(/localhost:(\d+)/)[1]), base = 'http://127.0.0.1:' + port;
   assert.equal((await fetch(base + '/')).status, 200);
+  const foundationResponse = await fetch(base + '/foundation/');
+  assert.equal(foundationResponse.status, 200);
+  assert.match(foundationResponse.headers.get('content-type'), /text\/html/);
+  const foundationHtml = await foundationResponse.text();
+  const bundlePath = foundationHtml.match(/src="([^"]+\.js)"/)[1];
+  assert.equal((await fetch(base + bundlePath)).status, 200);
+  const routeResponse = await fetch(base + '/foundation/research', { headers: { Accept: 'text/html' } });
+  assert.equal(routeResponse.status, 200);
+  assert.match(await routeResponse.text(), /AVCP — Foundation preview/);
   const tokenA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', tokenB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   async function api(route, token, method, body) {
     const response = await fetch(base + route, { method: method || 'GET', headers: Object.assign(token ? { Authorization: 'Bearer ' + token } : {}, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });

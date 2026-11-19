@@ -148,6 +148,8 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+  '.webp': 'image/webp',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
 
@@ -304,6 +306,41 @@ const httpServer = http.createServer(function (req, res) {
     return;
   }
   if (urlPath.startsWith('/api/')) { handleApi(req, res, urlPath); return; }
+  // The React foundation is served from a separate build path. The legacy app
+  // remains the home page, and API/WebSocket routing keeps its existing paths.
+  if (urlPath === '/foundation') urlPath = '/foundation/';
+  if (urlPath.startsWith('/foundation/')) {
+    const suffix = urlPath.slice('/foundation/'.length);
+    let relativeBuildPath;
+    if (!suffix || (req.headers.accept || '').includes('text/html') && !path.extname(suffix)) {
+      relativeBuildPath = 'foundation/index.html';
+    } else if (suffix.startsWith('assets/')) {
+      relativeBuildPath = suffix;
+    } else {
+      relativeBuildPath = path.join('foundation', suffix);
+    }
+    const foundationDir = path.join(CLIENT_DIR, 'dist');
+    const filePath = path.resolve(foundationDir, relativeBuildPath);
+    const relativePath = path.relative(foundationDir, filePath);
+    if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' });
+      res.end('Forbidden');
+      return;
+    }
+    fs.readFile(filePath, function (err, data) {
+      if (err) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('Not found');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+        'Cache-Control': 'no-store'
+      });
+      res.end(data);
+    });
+    return;
+  }
   if (urlPath === '/') urlPath = '/index.html';
 
   const filePath = path.resolve(CLIENT_DIR, '.' + urlPath);
