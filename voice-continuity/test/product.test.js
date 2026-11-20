@@ -21,6 +21,15 @@ function nextMessage(socket, type, timeoutMs = 5000) {
   });
 }
 
+test('mobile navigation keeps its five labeled destinations in the responsive grid', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../client/src/app/App.tsx'), 'utf8');
+  const styles = fs.readFileSync(path.join(__dirname, '../client/src/styles/product.css'), 'utf8');
+  assert.match(app, /mobile \? <div className="nav-items">\{links\}<\/div> : links/);
+  assert.match(styles, /\.mobile-nav\s*>\s*\.nav-items\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(styles, /safe-area-inset-bottom/);
+  assert.match(styles, /max-height:\s*520px/);
+});
+
 test('guest profiles pair once and survive a store restart', () => {
   const { createProductStore } = require('../server/product');
   const dir = tempDir(), file = path.join(dir, 'data.json');
@@ -33,9 +42,26 @@ test('guest profiles pair once and survive a store restart', () => {
     assert.equal(paired.contact.id, a.id);
     assert.deepEqual(store.me('12345678901234567890123456789012').contacts.map(c => c.id), [b.id]);
     assert.throws(() => store.pair('abcdefabcdefabcdefabcdefabcdefab', invitation.code), /invalid/);
+    const callRecord = { id: 'a'.repeat(32), conversationId: store.me('12345678901234567890123456789012').contacts[0].conversationId,
+      callerId: a.id, recipientId: b.id, outcome: 'completed', createdAt: 1000, startedAt: 1100, endedAt: 5100, durationMs: 4000 };
+    assert.equal(store.recordCallHistory(callRecord).duplicate, false);
+    assert.equal(store.recordCallHistory(Object.assign({}, callRecord, { durationMs: 9999 })).duplicate, true);
+    assert.equal(store.callHistoryFor(a.id).length, 1);
+    assert.equal(store.callHistoryFor(b.id)[0].peer.displayName, 'Ava');
+    assert.equal(store.callHistoryFor(b.id)[0].durationMs, 4000);
+    store.recordCallHistory({ id: 'b'.repeat(32), conversationId: callRecord.conversationId,
+      callerId: a.id, recipientId: b.id, outcome: 'missed', createdAt: 6000, startedAt: null, endedAt: 7000, durationMs: null });
+    assert.equal(store.callHistoryFor(a.id).find(record => record.id === 'b'.repeat(32)).durationMs, null);
     const reopened = createProductStore(file);
     assert.equal(reopened.me('12345678901234567890123456789012').user.displayName, 'Ava');
     assert.equal(reopened.me('abcdefabcdefabcdefabcdefabcdefab').contacts[0].displayName, 'Ava');
+    assert.equal(reopened.callHistoryFor(a.id).length, 2);
+    const { createVoiceStore } = require('../server/voice-store');
+    const voice = createVoiceStore(path.join(dir, 'voice-index.json'), path.join(dir, 'audio'), { retentionMs: 10000 });
+    voice.put({ id: 'voice-record-1', conversationId: callRecord.conversationId, senderId: a.id, recipientId: b.id,
+      seq: 1, durationMs: 1000, mimeType: 'audio/webm' }, Buffer.from('voice'));
+    voice.purge(Date.now() + 20000);
+    assert.equal(createProductStore(file).callHistoryFor(a.id).length, 2);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -117,6 +143,7 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   assert.equal(contactsA.data.contacts[0].conversationId, contactsB.data.contacts[0].conversationId);
   const denied = await api('/api/me', 'dddddddddddddddddddddddddddddddd');
   assert.equal(denied.status, 401);
+  assert.equal((await api('/api/call-history', 'dddddddddddddddddddddddddddddddd')).status, 401);
 
   async function lobby(token) {
     const ws = new WebSocket('ws://127.0.0.1:' + port);
@@ -161,7 +188,14 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   callSocketA.send(JSON.stringify({ type: 'offer', sdp: { type: 'offer', sdp: 'test-description' } }));
   assert.equal((await offerReceived).sdp.sdp, 'test-description');
 
+  const connectingA = nextMessage(socketA, 'call-live-state'), connectingB = nextMessage(socketB, 'call-live-state');
+  callSocketA.send(JSON.stringify({ type: 'call-live', callId: callResult.data.call.id }));
+  assert.equal((await connectingA).status, 'connecting'); assert.equal((await connectingB).status, 'connecting');
+  const liveA = nextMessage(socketA, 'call-live-state'), liveB = nextMessage(socketB, 'call-live-state');
   callSocketB.send(JSON.stringify({ type: 'call-live', callId: callResult.data.call.id }));
+  const activeA = await liveA, activeB = await liveB;
+  assert.equal(activeA.status, 'active'); assert.equal(activeA.startedAt, activeB.startedAt);
+  assert.ok(activeA.startedAt > 0);
   const busy = await api('/api/calls', tokenA, 'POST', { contactId: b.data.user.id });
   assert.equal(busy.status, 409);
 
@@ -182,8 +216,6 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   const unauthorizedUpload = await fetch(base + '/api/conversations/' + conversationId + '/voice', { method: 'POST', headers: unauthorizedHeaders, body: audioBytes });
   assert.equal(unauthorizedUpload.status, 403);
 
-  if (socketB) { const closed = new Promise(resolve => socketB.once('close', resolve)); socketB.close(); await closed; socketB = null; }
-  if (callSocketB) { callSocketB.close(); callSocketB = null; }
   const inbox = await api('/api/voice/inbox', tokenB);
   assert.equal(inbox.data.messages.length, 1);
   const audioResponse = await fetch(base + '/api/voice/messages/' + voiceId + '/audio', { headers: { Authorization: 'Bearer ' + tokenB } });
@@ -192,6 +224,22 @@ test('HTTP pairing and authenticated foreground call invitation lifecycle', asyn
   assert.equal(delivered.data.message.state, 'delivered');
   const outbox = await api('/api/voice/outbox', tokenA);
   assert.equal(outbox.data.messages[0].state, 'delivered');
+  const callEnded = nextMessage(socketB, 'call-ended');
+  socketA.send(JSON.stringify({ type: 'call-end', callId: callResult.data.call.id, reason: 'ended' }));
+  assert.equal((await callEnded).callId, callResult.data.call.id);
+  const historyA = await api('/api/call-history', tokenA), historyB = await api('/api/call-history', tokenB);
+  assert.equal(historyA.status, 200); assert.equal(historyB.status, 200);
+  assert.equal(historyA.data.calls.length, 1); assert.equal(historyB.data.calls.length, 1);
+  assert.equal(historyA.data.calls[0].id, historyB.data.calls[0].id);
+  assert.equal(historyA.data.calls[0].outcome, 'completed');
+  assert.ok(Number.isFinite(historyA.data.calls[0].durationMs));
+  assert.equal(historyA.data.calls[0].durationMs, historyA.data.calls[0].endedAt - historyA.data.calls[0].startedAt);
+  const repeatEnd = nextMessage(socketA, 'call-ended', 100);
+  socketA.send(JSON.stringify({ type: 'call-end', callId: callResult.data.call.id, reason: 'ended' }));
+  await assert.rejects(repeatEnd, /Timed out/);
+  assert.equal((await api('/api/call-history', tokenA)).data.calls.length, 1);
+  if (socketB) { const closed = new Promise(resolve => socketB.once('close', resolve)); socketB.close(); await closed; socketB = null; }
+  if (callSocketB) { callSocketB.close(); callSocketB = null; }
   const unauthorizedAudio = await fetch(base + '/api/voice/messages/' + voiceId + '/audio', { headers: { Authorization: 'Bearer ' + tokenB } });
   assert.equal(unauthorizedAudio.status, 200);
   const unpairedAudio = await fetch(base + '/api/voice/messages/' + voiceId + '/audio', { headers: { Authorization: 'Bearer ' + tokenC } });

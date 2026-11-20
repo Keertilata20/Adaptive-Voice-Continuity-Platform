@@ -1,7 +1,7 @@
 # AVCP Integrated Frontend Architecture
 
 **Status:** Product integration in progress. React is the primary application; the existing communication runtime remains the service engine inside a persistent same-origin frame.\
-**Baseline:** The pre-integration suite passed 42/42 tests (19 November 2026). Current integration suite: 44/44 tests passed (20 November 2026).\
+**Baseline:** The pre-integration suite passed 42/42 tests (19 November 2026). Current integration suite: 45/45 tests passed (20 November 2026).\
 **Scope:** React product routes are connected to existing identity, pairing, calls, voice delivery, audio settings and Research services. Physical-device verification remains separate and outstanding for this integrated UI.
 
 ## Run the integrated application
@@ -28,7 +28,7 @@ Automated tests validate service and server contracts. They do not prove two-dev
 - `client/src/services/avcp-bridge/contracts.ts` defines the typed UI boundary. `legacy-product-adapter.ts` validates frame source/origin, correlates commands and exposes snapshots to React.
 - `client/src/app/App.tsx` owns route composition and product views for Conversations, Contacts, Calls, Settings and Research. The app shell remains mounted during navigation, so route changes do not end calls.
 - `client/app.js` owns much of the WebRTC and research UI wiring: peer connection, media, network monitor, policies, handoff, recording and manual diagnostic flows.
-- `client/product-app.js` owns identity, pairing, presence, call lifecycle UI, recovery UI, local recent calls, voice message UI and audio settings.
+- `client/product-app.js` owns identity, pairing, presence, call lifecycle UI, recovery UI, server-backed recent-call presentation, voice message UI and audio settings.
 - The Node server is `server/server.js`, started by `npm start`. It serves the production React bundle, API, WebSocket and internal legacy-runtime assets from one origin.
 - Existing tests use Node's built-in test runner and include policy, continuity, audio device, refresh recovery, product and server integration tests.
 
@@ -63,7 +63,7 @@ The new dev server proxies `/api/*` to Node and `/__avcp_ws` as a WebSocket to N
 
 ### DOM, globals and custom events
 
-- Legacy scripts continue to use an ID lookup helper and bind handlers to `client/index.html`. Product bindings cover identity, contacts, invitations, pair form, local recent history, call controls, incoming dialog, voice timeline, audio settings and microphone tests. Research bindings include policy, simulator, run markers, verification, manual chunk recording/transfer, diagnostics and evidence exports. React does not query or mutate those DOM elements directly.
+- Legacy scripts continue to use an ID lookup helper and bind handlers to `client/index.html`. Product bindings cover identity, contacts, invitations, pair form, server-backed recent history, call controls, incoming dialog, voice timeline, audio settings and microphone tests. Research bindings include policy, simulator, run markers, verification, manual chunk recording/transfer, diagnostics and evidence exports. React does not query or mutate those DOM elements directly.
 - Modules communicate through the global `window.AVC` namespace. It contains policy modules, monitor/probe/engine/modes, handoff, recorder, IndexedDB voice store, delivery service, simulator and log helpers. `AVC.productCall`, current continuity state and audio-device functions are also used by product integration.
 - Product and Research share the same peer connection, microphone stream, audio sender and handoff/recording services inside the persistent iframe. React must not construct or clean up those resources on route changes.
 - Existing custom events include `avc:status`, `avc:media-ready`, `avc:mode-state`, `avc:applied-mode`, `avc:recording-state`, `avc:policy-proposal`, `avc:continuity-error`, `avc:hangup`, `avc:mute-request`, and audio-settings/device events. The product runtime publishes a serializable snapshot to the bridge after relevant lifecycle updates; transient engine events stay within the runtime.
@@ -121,8 +121,17 @@ Zustand remains deferred until real cross-route UI state demonstrates a need. Ta
 2. React shell served by Node at the application root: complete. The legacy engine remains available inside the persistent frame.
 3. Core identity, invitations, pairing, presence, call lifecycle/recovery, voice timeline, audio settings and Research have been connected through the adapter: implemented; browser/device acceptance is still needed.
 4. Service-boundary tests and Node serving tests: in place. Expand UI-state and accessible keyboard coverage without adding a second communication engine.
-5. Investigate durable conversation-history behavior separately from the upload queue. Current local call history is device-local; server voice records have retention and are not a general synchronized conversation archive.
+5. Server-backed call history is now keyed idempotently by server call ID and visible to both paired participants. Voice messages remain server-backed with seven-day retention and local IndexedDB queue/cache behavior; this is not a permanent or complete synchronized conversation archive.
 6. Conduct a physical desktop + Android regression for pairing, calls, refresh recovery, mic controls, LIVE/ASYNC handoffs and voice delivery before considering this migration complete.
 7. Retire legacy product markup only after the new flows pass that regression and all Research controls are accounted for. Keep the communication services until a deliberate later extraction.
 
 Do not represent local recent-call history or local voice storage as synchronized cross-device history. Report automated test results separately from physical-device results. Keep the audio echo issue and Android audio-routing behavior as open physical-device verification items.
+
+## Identity and history persistence limits
+
+- The guest device credential and display-name preference are stored in `localStorage`; the voice outbox/inbox use browser IndexedDB. Both stores are scoped to the browser origin (scheme, hostname and port). A Cloudflare Quick Tunnel URL that changes hostname is a new origin, so the new tab cannot read the old token or IndexedDB records and may create a new guest identity.
+- The server associates call history and paired identities with that guest credential and persists them in `server/data.json` by default. Voice audio and its index are persisted under `server/voice-messages/` and expire after seven days. Keep the same Node data and voice directories when moving to a stable hostname; changing only the public hostname does not move server files.
+- A stable custom hostname routed to a persistent Cloudflare Tunnel (with a valid HTTPS certificate) keeps the browser origin stable. A fixed Quick Tunnel address is not a stable identity strategy. Production would need managed accounts/device recovery before users can safely recover identity across browser storage loss.
+- The prior local-only call-history entries had no stable call ID or trustworthy start/end timestamps. They are left untouched in any old browser origin and are not imported into server history, because safely identifying duplicates or calculating durations is impossible. Old-origin local credentials and queued audio cannot be recovered by opening a new tunnel URL unless the old browser origin is reachable and the user deliberately migrates them; no migration tool currently exists.
+- Call history contains ended calls and is deduplicated by the server-generated call ID. The timer starts when both participants report media ready and the server changes the call to active; stored duration is server `endedAt - startedAt` and is absent for calls that never became active. Reconnection keeps the original start time.
+- Voice-message retention is seven days on the server. Local IndexedDB queue data supports retries/offline continuity but does not turn the server history into permanent storage. Delivery states remain distinct: queued locally, sending, accepted by server, delivered to recipient device, failed, or expired.

@@ -73,6 +73,14 @@ function endCall(call, reason) {
   const terminalStatus = ['missed', 'rejected', 'busy', 'cancelled'].includes(reason) ? reason : 'ended';
   call.status = terminalStatus;
   call.endedAt = Date.now();
+  const outcome = reason === 'missed' ? 'missed' : reason === 'rejected' ? 'declined' :
+    reason === 'busy' ? 'busy' : reason === 'cancelled' ? 'cancelled' :
+      reason === 'connection-failed' || reason === 'reconnect-timeout' ? 'failed' :
+        call.startedAt ? 'completed' : 'cancelled';
+  product.recordCallHistory({ id: call.id, conversationId: call.conversationId,
+    callerId: call.callerId, recipientId: call.recipientId, outcome,
+    createdAt: call.createdAt, startedAt: call.startedAt, endedAt: call.endedAt,
+    durationMs: call.startedAt ? call.endedAt - call.startedAt : null });
   const event = { type: 'call-ended', callId: call.id, reason: reason || 'ended' };
   sendJson(socketForUser(call.callerId), event);
   sendJson(socketForUser(call.recipientId), event);
@@ -200,6 +208,10 @@ async function handleApi(req, res, pathname) {
     const token = bearer(req);
     if (!token || !product.getUser(token)) return jsonResponse(res, 401, { error: 'Device identity is not authorized.' });
     if (req.method === 'GET' && pathname === '/api/me') return jsonResponse(res, 200, product.me(token));
+    if (req.method === 'GET' && pathname === '/api/call-history') {
+      const user = product.getUser(token);
+      return jsonResponse(res, 200, { calls: product.callHistoryFor(user.id) });
+    }
     if (req.method === 'GET' && pathname === '/api/calls/active') {
       const user = product.getUser(token), call = activeCallFor(user.id);
       return jsonResponse(res, 200, { call: call ? callView(call, user.id) : null });
@@ -515,12 +527,12 @@ function handleProductMessage(ws, msg) {
     const call = calls.get(String(msg.callId || ''));
     if (!call || expireCallIfDue(call) || !isRecoverableCall(call) || (ws.userId !== call.callerId && ws.userId !== call.recipientId)) return;
     if (call.participantSockets.get(ws.userId) !== ws) return;
-    if (!call.startedAt) call.startedAt = Date.now();
     call.liveParticipants.add(ws.userId);
     call.reconnectDeadlines.delete(ws.userId);
     armReconnectExpiry(call);
     call.status = call.participantSockets.size === 2 && call.liveParticipants.size === 2 ? 'active' :
       (call.reconnectDeadlines.size ? 'reconnecting' : 'connecting');
+    if (call.status === 'active' && !call.startedAt) call.startedAt = Date.now();
     const state = { type: 'call-live-state', callId: call.id, status: call.status,
       startedAt: call.startedAt, serverNow: Date.now() };
     sendJson(socketForUser(call.callerId), state);

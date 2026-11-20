@@ -2,7 +2,7 @@
   'use strict';
   var AVC = window.AVC = window.AVC || {};
   var $ = function (id) { return document.getElementById(id); };
-  var tokenKey = 'avcp.guest-token.v1', nameKey = 'avcp.display-name.v1', historyKey = 'avcp.call-history.v1';
+  var tokenKey = 'avcp.guest-token.v1', nameKey = 'avcp.display-name.v1';
   var token = localStorage.getItem(tokenKey) || (crypto.randomUUID ? crypto.randomUUID() : crypto.getRandomValues(new Uint8Array(20)).reduce((s, b) => s + b.toString(16).padStart(2, '0'), ''));
   localStorage.setItem(tokenKey, token);
   AVC.productToken = token;
@@ -12,7 +12,7 @@
   var appliedMode = 'LIVE', peerMode = 'unknown', recordingActive = false, muted = false,
     manualVoiceRecording = false, manualVoiceError = null, manualVoiceCanRetry = false,
     manualVoiceFailureConversationId = null;
-  var voiceSnapshot = [], snapshotRevision = 0;
+  var voiceSnapshot = [], snapshotRevision = 0, callHistory = [], callHistoryRevision = 0;
   var microphoneTestHandle = null, microphoneTestContext = null, microphoneTestFrame = 0,
     microphoneSampleUrl = null, microphoneSampleRecorder = null, microphoneSampleTimer = null,
     microphoneTestActive = false, microphoneTestLevel = 0, microphoneTestDetected = false,
@@ -27,7 +27,6 @@
     return fetch(path, { method: method || 'GET', headers: Object.assign({ 'Authorization': 'Bearer ' + token }, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined })
       .then(function (res) { return res.json().then(function (data) { if (!res.ok) throw new Error(data.error || 'Request failed.'); return data; }); });
   }
-  function readHistory() { try { return JSON.parse(localStorage.getItem(historyKey) || '[]'); } catch (_) { return []; } }
   function buildProductSnapshot() {
     var call = null;
     if (active) {
@@ -49,7 +48,7 @@
       incoming: incoming ? { callId: incoming.call.id, conversationId: incoming.call.conversationId || null,
         peerId: incoming.person.id, peerName: incoming.person.displayName,
         continuityAvailable: incoming.call.callerContinuity === true } : null,
-      calls: readHistory().slice(0, 30), voiceMessages: voiceSnapshot.slice(),
+      calls: callHistory.slice(0, 50), voiceMessages: voiceSnapshot.slice(),
       manualVoiceRecording: manualVoiceRecording, manualVoiceError: manualVoiceError,
       manualVoiceCanRetry: manualVoiceCanRetry,
       manualVoiceFailureConversationId: manualVoiceFailureConversationId,
@@ -93,15 +92,24 @@
     renderTimeline();
   }
   function renderHistory() {
-    var root = $('history'), items = [];
-    try { items = JSON.parse(localStorage.getItem(historyKey) || '[]'); } catch (_) {}
+    var root = $('history'), items = callHistory;
     root.textContent = '';
     if (!items.length) { var p = document.createElement('p'); p.className = 'muted'; p.style.fontSize = '13px'; p.textContent = 'Your calls will appear here.'; root.appendChild(p); return; }
     items.slice(0, 8).forEach(function (item) {
       var row = document.createElement('div'); row.className = 'history-item'; var av = document.createElement('span'); av.className = 'avatar'; av.textContent = initials(item.name);
       var text = document.createElement('span'); text.textContent = item.name; var small = document.createElement('small');
-      var date = new Date(item.at), labels = { rejected: 'Declined', busy: 'Busy', missed: 'Missed', cancelled: 'Cancelled', 'connection-failed': 'Could not connect' };
-      small.textContent = (labels[item.result] || 'Call ended') + ' · ' + date.toLocaleString(); text.appendChild(small); row.append(av, text); root.appendChild(row);
+      var date = new Date(item.at), labels = { completed: 'Completed', declined: 'Declined', busy: 'Busy', missed: 'Missed', cancelled: 'Cancelled', failed: 'Failed' };
+      var duration = item.startedAt && item.durationMs !== null ? ' · ' + durationLabel(item.durationMs) : '';
+      small.textContent = (labels[item.result] || 'Call ended') + ' · ' + date.toLocaleString() + duration; text.appendChild(small); row.append(av, text); root.appendChild(row);
+    });
+  }
+  function refreshCallHistory() {
+    var revision = ++callHistoryRevision;
+    return request('/api/call-history').then(function (data) {
+      if (revision !== callHistoryRevision) return;
+      callHistory = (data.calls || []).map(function (call) { return { id: call.id, name: call.peer && call.peer.displayName || 'Contact',
+        result: call.outcome, at: call.endedAt, startedAt: call.startedAt || null, durationMs: call.durationMs === undefined ? null : call.durationMs }; });
+      renderHistory(); publishProductState(false);
     });
   }
   var timelineRenderId = 0;
@@ -161,10 +169,6 @@
     deliveryTimer = setInterval(function () { if (document.visibilityState !== 'hidden') delivery.sync(); }, 5000);
     window.addEventListener('online', function () { delivery.sync(); });
     document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') delivery.sync(); });
-  }
-  function addHistory(name, result) {
-    var items = []; try { items = JSON.parse(localStorage.getItem(historyKey) || '[]'); } catch (_) {}
-    items.unshift({ name: name || 'Contact', result: result || 'ended', at: Date.now() }); localStorage.setItem(historyKey, JSON.stringify(items.slice(0, 30))); renderHistory();
   }
   function setOnline(ok) {
     $('connectionDot').classList.toggle('online', ok); $('connectionLabel').textContent = ok ? 'Ready to call' : 'Reconnecting…'; renderSelected();
@@ -228,7 +232,7 @@
     socket.onopen = function () { socket.send(JSON.stringify({ type: 'product-auth', token: token, lobby: true })); };
     socket.onmessage = function (event) {
       var msg; try { msg = JSON.parse(event.data); } catch (_) { return; }
-      if (msg.type === 'product-ready') { contacts = msg.contacts || contacts; renderContacts(); setOnline(true); }
+      if (msg.type === 'product-ready') { contacts = msg.contacts || contacts; renderContacts(); setOnline(true); refreshCallHistory().catch(function () {}); }
       else if (msg.type === 'presence') { online[msg.userId] = !!msg.online; renderContacts(); publishProductState(false); }
       else if (msg.type === 'contact-added') { request('/api/me').then(function (data) { contacts = data.contacts || []; renderContacts(); publishProductState(false); toast('You are now paired with ' + msg.contact.displayName + '.'); }); }
       else if (msg.type === 'call-incoming') {
@@ -250,7 +254,8 @@
           publishProductState(false);
         }
       } else if (msg.type === 'call-ended') {
-        if (incoming && incoming.call.id === msg.callId) { $('incomingOverlay').classList.remove('show'); addHistory(incoming.person.displayName, ['rejected', 'busy', 'cancelled'].includes(msg.reason) ? msg.reason : 'missed'); incoming = null; }
+        refreshCallHistory().catch(function (error) { toast('Call history could not refresh: ' + error.message); });
+        if (incoming && incoming.call.id === msg.callId) { $('incomingOverlay').classList.remove('show'); incoming = null; }
         if (active && active.id === msg.callId) endProductCall(msg.reason || 'ended', true);
       } else if (msg.type === 'call-live-state' && active && active.id === msg.callId) {
         active.serverStatus = msg.status;
@@ -302,7 +307,7 @@
     suppressNextHangup = true; $('hangupBtn').click();
     $('callbar').classList.remove('show'); $('productCallState').textContent = reason === 'rejected' ? 'The call was declined.' : reason === 'missed' ? 'The call was not answered.' : 'Call ended.';
     $('callStatusText').textContent = reason === 'connection-failed' ? 'The call could not connect. Check both connections and try again.' : reason === 'cancelled' ? 'Call cancelled.' : 'Live voice calls work while both people have AVCP open.'; $('callSummary').hidden = !selected; $('homeWelcome').hidden = !!selected;
-    $('muteBtn').disabled = true; addHistory(old.person.displayName, reason); renderSelected();
+    $('muteBtn').disabled = true; renderSelected();
     $('continuityConsent').checked = false;
     recordingActive = false; appliedMode = 'LIVE'; peerMode = 'unknown'; publishProductState(true);
   }
@@ -510,6 +515,7 @@
       $('identityLabel').textContent = data.user.displayName + ' · guest';
       AVC.productUserName = data.user.displayName;
       contacts = data.contacts || []; renderContacts(); renderSelected(); connectLobby();
+      refreshCallHistory().catch(function () { callHistory = []; renderHistory(); publishProductState(false); });
       recoverActiveCall();
       refreshAudioSettings();
       var audioPreferences = AVC.getAudioPreference && AVC.getAudioPreference();
@@ -560,7 +566,7 @@
     });
   });
   $('acceptBtn').addEventListener('click', function () { if (!incoming || !socket || socket.readyState !== WebSocket.OPEN) return toast('Reconnecting. Try answering again.'); socket.send(JSON.stringify({ type: 'call-accept', callId: incoming.call.id, continuityEnabled: $('incomingContinuityConsent').checked && deliveryReady })); $('acceptBtn').disabled = true; $('incomingTitle').textContent = 'Connecting…'; });
-  $('rejectBtn').addEventListener('click', function () { if (incoming && socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'call-reject', callId: incoming.call.id, reason: 'rejected' })); $('incomingOverlay').classList.remove('show'); if (incoming) addHistory(incoming.person.displayName, 'rejected'); incoming = null; });
+  $('rejectBtn').addEventListener('click', function () { if (incoming && socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'call-reject', callId: incoming.call.id, reason: 'rejected' })); $('incomingOverlay').classList.remove('show'); incoming = null; });
   $('hangupProductBtn').addEventListener('click', function () { endProductCall(active && $('activeStatus').textContent === 'Ringing…' ? 'cancelled' : 'ended', false); });
   $('muteBtn').addEventListener('click', function () { var muted = $('muteBtn').dataset.muted !== 'true'; window.dispatchEvent(new CustomEvent('avc:mute-request', { detail: muted })); $('muteBtn').dataset.muted = muted ? 'true' : 'false'; $('muteBtn').textContent = muted ? 'Unmute' : 'Mute'; });
   $('hangupBtn').addEventListener('click', function () { if (!suppressNextHangup && active) endProductCall('ended', false); suppressNextHangup = false; });
@@ -676,7 +682,7 @@
   function declineIncoming(callId) {
     if (!incoming || incoming.call.id !== callId) return false;
     if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'call-reject', callId: incoming.call.id, reason: 'rejected' }));
-    $('incomingOverlay').classList.remove('show'); addHistory(incoming.person.displayName, 'rejected'); incoming = null;
+    $('incomingOverlay').classList.remove('show'); incoming = null;
     publishProductState(true); return true;
   }
   function endActiveCall(callId) {
@@ -749,7 +755,21 @@
         if (visible) {
           if (!style) {
             style = document.createElement('style'); style.id = 'react-research-workspace-style';
-            style.textContent = 'body.react-research-workspace>*:not(details.research){display:none!important}body.react-research-workspace{background:#eee5d7!important}body.react-research-workspace details.research{position:fixed;inset:0;z-index:1;max-width:none;margin:0;padding:20px 24px 28px;overflow:auto;background:#eee5d7;color:#242a25}body.react-research-workspace details.research>summary{display:none}';
+            style.textContent = [
+              'body.react-research-workspace>*:not(details.research){display:none!important}',
+              'body.react-research-workspace{margin:0;background:#eee8dc!important;color:#25372d!important;font:14px/1.5 system-ui,sans-serif!important}',
+              'body.react-research-workspace details.research{position:static;inset:auto;z-index:auto;max-width:none;margin:0;padding:18px 20px 30px;overflow:visible;background:#eee8dc;color:#25372d}',
+              'body.react-research-workspace details.research>summary{display:none}',
+              'body.react-research-workspace details.research h1,body.react-research-workspace details.research h2,body.react-research-workspace details.research h3{color:#173c2d;font-family:Georgia,serif;font-weight:400}',
+              'body.react-research-workspace details.research .dev{margin:12px 0;padding:14px;border:1px solid #c8bda9;background:#f6f1e8;color:#25372d}',
+              'body.react-research-workspace details.research button{min-height:36px;margin:4px;padding:7px 11px;border:1px solid #173c2d;background:#173c2d;color:#fff8eb;font:inherit;cursor:pointer}',
+              'body.react-research-workspace details.research button:disabled{opacity:.48;cursor:not-allowed}',
+              'body.react-research-workspace details.research input,body.react-research-workspace details.research select,body.react-research-workspace details.research textarea{max-width:100%;padding:7px;border:1px solid #c8bda9;background:#fffaf1;color:#25372d;font:inherit}',
+              'body.react-research-workspace details.research label,body.react-research-workspace details.research small{color:#655f54}',
+              'body.react-research-workspace details.research pre,body.react-research-workspace details.research code{overflow:auto;background:#173c2d;color:#f6f1e8;padding:9px;font:12px/1.5 ui-monospace,Consolas,monospace}',
+              'body.react-research-workspace details.research table{width:100%;border-collapse:collapse}body.react-research-workspace details.research th,body.react-research-workspace details.research td{padding:7px;border-bottom:1px solid #c8bda9;text-align:left}',
+              '@media(max-width:600px){body.react-research-workspace details.research{padding:12px 12px 24px}body.react-research-workspace details.research .dev{padding:10px}body.react-research-workspace details.research button{margin:3px 2px}}'
+            ].join('');
             document.head.appendChild(style);
           }
           document.body.classList.add('react-research-workspace'); details.open = true;

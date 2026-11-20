@@ -10,12 +10,13 @@ function conversationIdFor(firstId, secondId) {
 }
 
 function createProductStore(filename) {
-  let state = { users: {}, tokens: {}, invitations: {}, calls: {} };
+  let state = { users: {}, tokens: {}, invitations: {}, calls: {}, callHistory: {} };
   try {
     state = Object.assign(state, JSON.parse(fs.readFileSync(filename, 'utf8')));
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
   }
+  state.callHistory = state.callHistory || {};
   function persist() {
     fs.mkdirSync(require('path').dirname(filename), { recursive: true });
     const temp = filename + '.tmp';
@@ -83,9 +84,35 @@ function createProductStore(filename) {
     }
     return null;
   }
+  function recordCallHistory(record) {
+    if (!record || typeof record.id !== 'string' || !/^[a-f0-9]{32}$/.test(record.id) ||
+        !state.users[record.callerId] || !state.users[record.recipientId] ||
+        typeof record.conversationId !== 'string' || !/^[a-f0-9]{64}$/.test(record.conversationId)) {
+      throw new Error('Invalid call history record.');
+    }
+    const existing = state.callHistory[record.id];
+    if (existing) return { record: existing, duplicate: true };
+    const safeRecord = {
+      id: record.id, conversationId: record.conversationId,
+      callerId: record.callerId, recipientId: record.recipientId,
+      outcome: record.outcome, createdAt: record.createdAt,
+      startedAt: record.startedAt || null, endedAt: record.endedAt,
+      durationMs: Number.isFinite(record.durationMs) && record.startedAt ? Math.max(0, record.durationMs) : null
+    };
+    state.callHistory[safeRecord.id] = safeRecord;
+    persist();
+    return { record: safeRecord, duplicate: false };
+  }
+  function callHistoryFor(userId) {
+    return Object.values(state.callHistory).filter(record => record.callerId === userId || record.recipientId === userId)
+      .sort((a, b) => b.endedAt - a.endedAt).map(record => {
+        const peerId = record.callerId === userId ? record.recipientId : record.callerId;
+        return Object.assign({}, record, { peer: publicUser(state.users[peerId]) });
+      });
+  }
   function publicUser(user) { return user && safeUser(user); }
   return { createUser, me, createInvitation, pair, getUser, getContact,
-    getConversationMembers, conversationIdFor, publicUser, state, persist };
+    getConversationMembers, conversationIdFor, recordCallHistory, callHistoryFor, publicUser, state, persist };
 }
 
 module.exports = { createProductStore };

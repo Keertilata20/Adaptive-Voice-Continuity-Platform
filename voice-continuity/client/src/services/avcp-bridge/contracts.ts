@@ -29,10 +29,13 @@ export interface IncomingCallSummary {
   continuityAvailable: boolean;
 }
 
-export interface LocalCallHistoryItem {
+export interface CallHistoryItem {
+  id: string;
   name: string;
   result: string;
   at: number;
+  startedAt: number | null;
+  durationMs: number | null;
 }
 
 export interface CallViewState {
@@ -58,7 +61,7 @@ export interface AVCPViewState {
   selectedContactId: string | null;
   call: CallViewState | null;
   incoming: IncomingCallSummary | null;
-  calls: LocalCallHistoryItem[];
+  calls: CallHistoryItem[];
   voiceMessages: VoiceMessageSummary[];
   manualVoiceRecording: boolean;
   manualVoiceError: string | null;

@@ -35,10 +35,11 @@ function Mark() {
 }
 
 function Navigation({ mobile = false }: { mobile?: boolean }) {
+  const links = navItems.map((item) => <NavLink key={item.to} to={item.to} className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`}>
+    <span className="nav-symbol"><Icon name={item.icon} /></span><span>{item.label}</span>
+  </NavLink>);
   return <nav className={mobile ? 'mobile-nav' : 'nav-items'} aria-label={mobile ? 'Primary navigation' : 'Main navigation'}>
-    {navItems.map((item) => <NavLink key={item.to} to={item.to} className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`}>
-      <span className="nav-symbol"><Icon name={item.icon} /></span><span>{item.label}</span>
-    </NavLink>)}
+    {mobile ? <div className="nav-items">{links}</div> : links}
   </nav>;
 }
 
@@ -160,7 +161,7 @@ function durationText(call: NonNullable<AVCPViewState['call']>, now: number): st
 }
 
 function callResultLabel(result: string): string {
-  const labels: Record<string, string> = { rejected: 'Declined', busy: 'Busy', missed: 'Missed', cancelled: 'Cancelled', 'connection-failed': 'Could not connect', ended: 'Call ended' };
+  const labels: Record<string, string> = { completed: 'Completed', declined: 'Declined', busy: 'Busy', missed: 'Missed', cancelled: 'Cancelled', failed: 'Failed' };
   return labels[result] || 'Call ended';
 }
 
@@ -183,7 +184,7 @@ function CallsPage() {
       <div className="call-copy"><p className="eyebrow">AVCP VOICE CALL</p><h1>{call.peerName || 'Your contact'}</h1><p className="call-description">{explanatory}</p>{call.recording && <p className="recording-notice" role="status">● Recording voice notes</p>}{call.startedAt && <div className="call-elapsed"><b>{durationText(call, now)}</b><span>CALL DURATION</span></div>}</div>
       <div className="call-bottom"><div className="call-controls"><button type="button" onClick={() => void adapter?.commands.setMuted(!call.muted)}><span>{call.muted ? '◌' : '◉'}</span><small>{call.muted ? 'Unmute' : 'Mute'}</small></button><button className="end-call" type="button" onClick={() => void end()}><span><Icon name="phone" /></span><small>End call</small></button><button type="button" onClick={() => navigate('/settings')}><span>⌁</span><small>Audio</small></button></div><div className="call-footnote"><span>VOICE WITH {call.peerName?.toUpperCase()}</span><span>{call.appliedMode === 'ASYNC' ? 'VOICE NOTES ACTIVE' : call.mediaHealthy ? 'AUDIO CONNECTED' : 'AUDIO CONNECTING'}</span></div></div>
     </> : <div className="no-active-call"><p className="eyebrow">CALLS</p><h1>No call in progress</h1><p>Choose someone from Contacts or Conversations to start a call.</p><Link to="/contacts" className="clay-button">Go to contacts <span>↗</span></Link></div>}
-    {!call && <section className="call-history"><div className="section-overline">RECENT CALLS <span>ON THIS DEVICE</span></div>{state.calls.length ? state.calls.map((item, index) => <div className="history-item" key={`${item.at}-${index}`}><span className="person-monogram monogram-sage">{item.name?.[0] || '?'}</span><span><b>{item.name}</b><small>{callResultLabel(item.result)} · {new Date(item.at).toLocaleString()}</small></span></div>) : <p className="empty-state">Calls made on this device will appear here.</p>}</section>}
+    {!call && <section className="call-history"><div className="section-overline">RECENT CALLS <span>GUEST PROFILE</span></div>{state.calls.length ? state.calls.map((item) => <div className="history-item" key={item.id}><span className="person-monogram monogram-sage">{item.name?.[0] || '?'}</span><span><b>{item.name}</b><small>{callResultLabel(item.result)} · {new Date(item.at).toLocaleString()}{item.startedAt && item.durationMs !== null ? ` · ${Math.floor(item.durationMs / 60000)}:${String(Math.floor((item.durationMs % 60000) / 1000)).padStart(2, '0')}` : ''}</small></span></div>) : <p className="empty-state">Calls from this guest profile will appear here. Older device-only entries are not available in this profile history.</p>}</section>}
   </div>;
 }
 
@@ -233,7 +234,7 @@ function SettingsPage() {
 function ResearchPage() {
   const { adapter } = useProduct();
   useEffect(() => { void adapter?.commands.showResearch(true); return () => { void adapter?.commands.showResearch(false); }; }, [adapter]);
-  return <div className="research-page"><PageHeading eyebrow="RESEARCH WORKSPACE" title="Research" summary="Diagnostics and experimental tools live separately from everyday conversations." /><div className="research-alert"><b>ADVANCED WORKSPACE</b><span>Existing policy studies, diagnostics, manual recording and evidence exports remain available below.</span></div><div className="research-embed-note">The existing research tools are kept in their original engine workspace while the product screens are integrated.</div></div>;
+  return <div className="research-page"><PageHeading eyebrow="RESEARCH WORKSPACE" title="Research" summary="Diagnostics and experimental tools live separately from everyday conversations." /><div className="research-alert"><b>RESEARCH TOOLS</b><span>Live readings come from an active call. Simulator values are illustrative and never drive real call changes.</span></div></div>;
 }
 
 function ProfileDialog() {
