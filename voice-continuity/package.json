@@ -9,7 +9,8 @@
     "test": "npm run build:foundation && node --test",
     "dev:foundation": "vite --config vite.config.mts",
     "build:foundation": "tsc --noEmit && vite build --config vite.config.mts",
-    "db:migrate": "node server/migrate.js"
+    "db:migrate": "node server/migrate.js",
+    "db:import-product": "node server/import-product-data.js"
   },
   "dependencies": {
     "nodemailer": "^10.6.1",

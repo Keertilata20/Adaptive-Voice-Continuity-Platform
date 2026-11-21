@@ -219,7 +219,19 @@ test('live PostgreSQL + Mailpit account lifecycle, restart persistence, and owne
     t.diagnostic('Mailpit delivered verification and reset links; PostgreSQL sessions survived restart; API authorization isolated paired voice data.');
   } finally {
     await stopServer(server);
-    if (userIds.length) await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
+    if (userIds.length) {
+      const testConversations = await pool.query(`SELECT DISTINCT conversation_id FROM product_conversation_participants
+        WHERE identity_id IN (SELECT id FROM product_identities WHERE account_user_id=ANY($1::uuid[]))`, [userIds]);
+      const conversationIds = testConversations.rows.map(row => row.conversation_id);
+      await pool.query(`DELETE FROM product_voice_messages WHERE sender_id IN (SELECT id FROM product_identities WHERE account_user_id=ANY($1::uuid[])) OR recipient_id IN (SELECT id FROM product_identities WHERE account_user_id=ANY($1::uuid[]))`, [userIds]);
+      await pool.query(`DELETE FROM product_call_history WHERE caller_id IN (SELECT id FROM product_identities WHERE account_user_id=ANY($1::uuid[])) OR recipient_id IN (SELECT id FROM product_identities WHERE account_user_id=ANY($1::uuid[]))`, [userIds]);
+      await pool.query(`DELETE FROM product_invitations WHERE owner_id IN (SELECT id FROM product_identities WHERE account_user_id=ANY($1::uuid[]))`, [userIds]);
+      await pool.query(`DELETE FROM product_pairings WHERE identity_a IN (SELECT id FROM product_identities WHERE account_user_id=ANY($1::uuid[])) OR identity_b IN (SELECT id FROM product_identities WHERE account_user_id=ANY($1::uuid[]))`, [userIds]);
+      await pool.query(`DELETE FROM product_conversation_participants WHERE identity_id IN (SELECT id FROM product_identities WHERE account_user_id=ANY($1::uuid[]))`, [userIds]);
+      if (conversationIds.length) await pool.query('DELETE FROM product_conversations WHERE id=ANY($1::text[])', [conversationIds]);
+      await pool.query('DELETE FROM product_identities WHERE account_user_id=ANY($1::uuid[])', [userIds]);
+      await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
+    }
     await pool.end();
     fs.rmSync(directory, { recursive: true, force: true });
   }

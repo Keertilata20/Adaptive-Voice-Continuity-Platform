@@ -4,5 +4,7 @@ client/dist/
 *.log
 server/data.json
 server/voice-messages/
+server/migration-backups/
+server/product-import-report.json
 .DS_Store
 Thumbs.db

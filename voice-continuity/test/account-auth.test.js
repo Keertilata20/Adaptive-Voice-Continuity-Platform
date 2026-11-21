@@ -40,10 +40,11 @@ test('database migrations are ordered, recorded once, and rolled back on failure
   };
   const pool = { async query() { return { rowCount: 0, rows: [] }; }, async connect() { return client; } };
   await migrate(pool);
-  assert.equal(applied.size, 1);
-  assert.equal(transactions, 1);
+  assert.ok(applied.size >= 2);
+  assert.equal(transactions, applied.size);
+  const appliedTransactions = transactions;
   await migrate(pool);
-  assert.equal(transactions, 1);
+  assert.equal(transactions, appliedTransactions);
 
   const failedPool = {
     async query() { return { rowCount: 0, rows: [] }; },

@@ -66,6 +66,11 @@ function createProductStore(filename) {
     return { code, expiresAt: state.invitations[code].expiresAt };
   }
   function createInvitation(token) { return createInvitationFor(userForToken(token)); }
+  function deleteInvitation(code, ownerId) {
+    const invite = state.invitations[String(code || '')];
+    if (!invite || invite.ownerId !== ownerId || invite.expiresAt <= Date.now()) return false;
+    delete state.invitations[invite.code]; persist(); return true;
+  }
   function pairFor(user, code) {
     const invite = state.invitations[String(code || '')];
     if (!user) throw new Error('Sign in again to pair a contact.');
@@ -128,7 +133,7 @@ function createProductStore(filename) {
       });
   }
   function publicUser(user) { return user && safeUser(user); }
-  return { createUser, ensureAccountUser, me, meByUserId, createInvitation, createInvitationFor, pair, pairFor, getUser, getUserById, getContact,
+  return { createUser, ensureAccountUser, me, meByUserId, createInvitation, createInvitationFor, deleteInvitation, pair, pairFor, getUser, getUserById, getContact,
     getConversationMembers, conversationIdFor, recordCallHistory, callHistoryFor, publicUser, state, persist };
 }
 

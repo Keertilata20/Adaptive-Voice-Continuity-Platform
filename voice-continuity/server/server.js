@@ -11,6 +11,8 @@ const WebSocket = require('ws');
 const crypto = require('crypto');
 const { createProductStore } = require('./product');
 const { createVoiceStore } = require('./voice-store');
+const { createPostgresProductStore } = require('./postgres-product');
+const { createPostgresVoiceStore } = require('./postgres-voice-store');
 const { createDatabase } = require('./db');
 const { createEmailSender } = require('./email');
 const { createAccountAuth, SESSION_COOKIE } = require('./account-auth');
@@ -23,16 +25,18 @@ const HEARTBEAT_MS = 25000;
 const RECONNECT_GRACE_MS = Math.max(1000, Number(process.env.AVCP_RECONNECT_GRACE_MS) || 30000);
 const MAX_VOICE_BYTES = 192 * 1024;
 const ALLOWED_AUDIO_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'];
-const product = createProductStore(process.env.AVCP_DATA_FILE || path.join(__dirname, 'data.json'));
 const authPool = createDatabase();
+const product = authPool ? createPostgresProductStore(authPool) : createProductStore(process.env.AVCP_DATA_FILE || path.join(__dirname, 'data.json'));
 const mailer = createEmailSender();
 const accountAuth = authPool ? createAccountAuth(authPool, mailer) : null;
 const authRateLimits = new Map();
 const productSockets = new Map();
 const calls = new Map();
+const pendingCallHistory = new Map();
+const callHistoryRetryTimers = new Map();
 let websocketServer = null;
 const voiceDirectory = process.env.AVCP_VOICE_DIR || path.join(__dirname, 'voice-messages');
-const voiceStore = createVoiceStore(path.join(voiceDirectory, 'index.json'), voiceDirectory);
+const voiceStore = authPool ? createPostgresVoiceStore(authPool, voiceDirectory) : createVoiceStore(path.join(voiceDirectory, 'index.json'), voiceDirectory);
 
 function isRecoverableCall(call) {
   return !!call && ['ringing', 'connecting', 'active', 'reconnecting'].includes(call.status);
@@ -42,15 +46,15 @@ function expireCallIfDue(call) {
   if (!isRecoverableCall(call)) return !isRecoverableCall(call);
   const now = Date.now();
   if (Array.from(call.reconnectDeadlines.values()).some(deadline => deadline <= now)) {
-    endCall(call, 'reconnect-timeout');
+    endCall(call, 'reconnect-timeout').catch(error => console.error('[call-history] ' + error.message));
     return true;
   }
   return false;
 }
 
-function callView(call, userId) {
+async function callView(call, userId) {
   const peerId = userId === call.callerId ? call.recipientId : call.callerId;
-  const peer = product.state.users[peerId];
+  const peer = await product.getUserById(peerId);
   return { id: call.id, room: call.room, conversationId: call.conversationId,
     callerId: call.callerId, recipientId: call.recipientId,
     role: userId === call.callerId ? 'caller' : 'recipient', peer: product.publicUser(peer),
@@ -75,7 +79,24 @@ function clearCallTimers(call) {
   call.ringTimer = call.connectTimer = call.reconnectTimer = null;
 }
 
-function endCall(call, reason) {
+function scheduleCallHistoryRetry(record, attempt) {
+  if (callHistoryRetryTimers.has(record.id)) return;
+  const delay = Math.min(30000, 500 * (2 ** Math.min(attempt, 6)));
+  const timer = setTimeout(async () => {
+    callHistoryRetryTimers.delete(record.id);
+    try {
+      await product.recordCallHistory(record);
+      pendingCallHistory.delete(record.id);
+      console.log('[call-history] Persisted delayed history record ' + record.id);
+    } catch (error) {
+      console.error('[call-history] Retry failed for ' + record.id + ': ' + error.message);
+      scheduleCallHistoryRetry(record, attempt + 1);
+    }
+  }, delay);
+  timer.unref(); callHistoryRetryTimers.set(record.id, timer);
+}
+
+async function endCall(call, reason) {
   if (!call || !isRecoverableCall(call)) return false;
   clearCallTimers(call);
   const terminalStatus = ['missed', 'rejected', 'busy', 'cancelled'].includes(reason) ? reason : 'ended';
@@ -85,10 +106,17 @@ function endCall(call, reason) {
     reason === 'busy' ? 'busy' : reason === 'cancelled' ? 'cancelled' :
       reason === 'connection-failed' || reason === 'reconnect-timeout' ? 'failed' :
         call.startedAt ? 'completed' : 'cancelled';
-  product.recordCallHistory({ id: call.id, conversationId: call.conversationId,
+  const historyRecord = { id: call.id, conversationId: call.conversationId,
     callerId: call.callerId, recipientId: call.recipientId, outcome,
     createdAt: call.createdAt, startedAt: call.startedAt, endedAt: call.endedAt,
-    durationMs: call.startedAt ? call.endedAt - call.startedAt : null });
+    durationMs: call.startedAt ? call.endedAt - call.startedAt : null };
+  try {
+    await product.recordCallHistory(historyRecord);
+  } catch (error) {
+    console.error('[call-history] Could not persist call record: ' + error.message);
+    pendingCallHistory.set(call.id, historyRecord);
+    scheduleCallHistoryRetry(historyRecord, 0);
+  }
   const event = { type: 'call-ended', callId: call.id, reason: reason || 'ended' };
   sendJson(socketForUser(call.callerId), event);
   sendJson(socketForUser(call.recipientId), event);
@@ -111,7 +139,7 @@ function armReconnectExpiry(call) {
   call.reconnectTimer = setTimeout(function () {
     if (!calls.has(call.id) || !isRecoverableCall(call)) return;
     const expired = Array.from(call.reconnectDeadlines.entries()).some(function (entry) { return entry[1] <= Date.now(); });
-    if (expired) endCall(call, 'reconnect-timeout');
+    if (expired) endCall(call, 'reconnect-timeout').catch(error => console.error('[call-history] ' + error.message));
     else armReconnectExpiry(call);
   }, Math.max(0, deadline - Date.now()));
   call.reconnectTimer.unref();
@@ -131,11 +159,11 @@ function markCallParticipantDisconnected(ws) {
     reconnectUntil: deadline, startedAt: call.startedAt || null, serverNow: Date.now() });
 }
 
-function joinProductCall(ws, call) {
+async function joinProductCall(ws, call) {
   const userId = ws.userId;
   const deadline = call.reconnectDeadlines.get(userId);
   if (expireCallIfDue(call) || (deadline && deadline <= Date.now())) {
-    if (calls.has(call.id)) endCall(call, 'reconnect-timeout');
+    if (calls.has(call.id)) endCall(call, 'reconnect-timeout').catch(error => console.error('[call-history] ' + error.message));
     sendJson(ws, { type: 'error', message: 'The call reconnect window expired.' });
     return;
   }
@@ -153,7 +181,7 @@ function joinProductCall(ws, call) {
   ws.productCallId = call.id;
   ws.callId = call.id;
   joinRoom(ws, call.room);
-  sendJson(ws, { type: 'call-session', call: callView(call, userId) });
+  sendJson(ws, { type: 'call-session', call: await callView(call, userId) });
 }
 
 const MIME = {
@@ -292,10 +320,10 @@ function bearer(req) {
   return match && match[1];
 }
 
-function sendPresence(userId, isOnline) {
-  const user = product.state.users[userId];
-  if (!user) return;
-  (user.contacts || []).forEach(contactId => sendJson(socketForUser(contactId), { type: 'presence', userId, online: isOnline }));
+async function sendPresence(userId, isOnline) {
+  const profile = await product.meByUserId(userId);
+  if (!profile) return;
+  profile.contacts.forEach(contact => sendJson(socketForUser(contact.id), { type: 'presence', userId, online: isOnline }));
 }
 
 async function handleApi(req, res, pathname) {
@@ -306,41 +334,40 @@ async function handleApi(req, res, pathname) {
       const account = accountAuth && await accountAuth.sessionFromRequest(req);
       if (account) {
         const savedAccount = body.displayName ? await accountAuth.updateDisplayName(account.id, body.displayName) : account;
-        return jsonResponse(res, 200, { user: product.ensureAccountUser(savedAccount.id, savedAccount.displayName) });
+        return jsonResponse(res, 200, { user: await product.ensureAccountUser(savedAccount.id, savedAccount.displayName) });
       }
       if (!allowGuestIdentities()) return jsonResponse(res, 401, { error: 'Sign in with a verified AVCP account to continue.' });
-      return jsonResponse(res, 200, { user: product.createUser(body.token, body.displayName) });
+      return jsonResponse(res, 200, { user: await product.createUser(body.token, body.displayName) });
     }
     const token = bearer(req);
     const account = accountAuth && await accountAuth.sessionFromRequest(req);
-    if (!account && (!allowGuestIdentities() || !token || !product.getUser(token))) return jsonResponse(res, 401, { error: 'Sign in with a verified AVCP account to continue.' });
-    const user = account ? (product.getUserById(account.id) || product.getUserById(product.ensureAccountUser(account.id, account.displayName).id)) : product.getUser(token);
+    const guest = !account && token && allowGuestIdentities() ? await product.getUser(token) : null;
+    if (!account && !guest) return jsonResponse(res, 401, { error: 'Sign in with a verified AVCP account to continue.' });
+    const user = account ? (await product.getUserById(account.id) || await product.ensureAccountUser(account.id, account.displayName)) : guest;
     const me = () => account ? product.meByUserId(user.id) : product.me(token);
-    if (req.method === 'GET' && pathname === '/api/me') return jsonResponse(res, 200, me());
+    if (req.method === 'GET' && pathname === '/api/me') return jsonResponse(res, 200, await me());
     if (req.method === 'GET' && pathname === '/api/call-history') {
-      return jsonResponse(res, 200, { calls: product.callHistoryFor(user.id) });
+      return jsonResponse(res, 200, { calls: await product.callHistoryFor(user.id) });
     }
     if (req.method === 'GET' && pathname === '/api/calls/active') {
       const call = activeCallFor(user.id);
-      return jsonResponse(res, 200, { call: call ? callView(call, user.id) : null });
+      return jsonResponse(res, 200, { call: call ? await callView(call, user.id) : null });
     }
-    if (req.method === 'POST' && pathname === '/api/invitations') return jsonResponse(res, 201, account ? product.createInvitationFor(user) : product.createInvitation(token));
+    if (req.method === 'POST' && pathname === '/api/invitations') return jsonResponse(res, 201, account ? await product.createInvitationFor(user) : await product.createInvitation(token));
     if (req.method === 'DELETE' && pathname.indexOf('/api/invitations/') === 0) {
       const code = decodeURIComponent(pathname.slice('/api/invitations/'.length));
-      const invite = product.state.invitations[code];
-      if (!invite || invite.ownerId !== user.id) return jsonResponse(res, 404, { error: 'Invitation not found.' });
-      delete product.state.invitations[code]; product.persist();
+      if (!await product.deleteInvitation(code, user.id)) return jsonResponse(res, 404, { error: 'Invitation not found.' });
       return jsonResponse(res, 200, { ok: true });
     }
     if (req.method === 'POST' && pathname === '/api/pair') {
       const body = await readJson(req);
-      const paired = account ? product.pairFor(user, body.code) : product.pair(token, body.code);
+      const paired = account ? await product.pairFor(user, body.code) : await product.pair(token, body.code);
       sendJson(socketForUser(paired.contact.id), { type: 'contact-added', contact: product.publicUser(user) });
       return jsonResponse(res, 200, paired);
     }
     if (req.method === 'POST' && pathname === '/api/calls') {
       const body = await readJson(req), caller = user;
-      const contact = product.getContact(caller, body.contactId);
+      const contact = await product.getContact(caller, body.contactId);
       if (!contact) return jsonResponse(res, 403, { error: 'Pair with this person before calling.' });
       if (!productSockets.has(contact.id)) return jsonResponse(res, 409, { error: 'This contact is offline. Calls are available while both apps are open.' });
       const active = Array.from(calls.values()).find(c => !expireCallIfDue(c) && isRecoverableCall(c) && (c.callerId === caller.id || c.recipientId === caller.id || c.callerId === contact.id || c.recipientId === contact.id));
@@ -352,22 +379,23 @@ async function handleApi(req, res, pathname) {
       sendJson(recipientSocket, { type: 'call-incoming', call: { id: call.id, status: call.status,
         conversationId: call.conversationId, callerContinuity: call.callerContinuity,
         recipientContinuity: false }, caller: product.publicUser(caller) });
-      call.ringTimer = setTimeout(() => { if (call.status === 'ringing') endCall(call, 'missed'); }, 30000).unref();
-      call.connectTimer = setTimeout(() => { if (call.status === 'connecting') endCall(call, 'connection-failed'); }, 90000).unref();
+      call.ringTimer = setTimeout(() => { if (call.status === 'ringing') endCall(call, 'missed').catch(error => console.error('[call-history] ' + error.message)); }, 30000).unref();
+      call.connectTimer = setTimeout(() => { if (call.status === 'connecting') endCall(call, 'connection-failed').catch(error => console.error('[call-history] ' + error.message)); }, 90000).unref();
       return jsonResponse(res, 201, { call: { id: call.id, room: call.room, conversationId: call.conversationId, continuityEnabled: call.callerContinuity, status: call.status, contact: product.publicUser(contact) } });
     }
     const inboxMatch = /^\/api\/voice\/(inbox|outbox)$/.exec(pathname);
     if (req.method === 'GET' && inboxMatch) {
       const role = inboxMatch[1] === 'inbox' ? 'inbox' : 'outbox';
-      const messages = voiceStore.listFor(user.id, role).map(message => {
-        const other = product.state.users[role === 'inbox' ? message.senderId : message.recipientId];
+      const storedMessages = await voiceStore.listFor(user.id, role);
+      const messages = await Promise.all(storedMessages.map(async message => {
+        const other = await product.getUserById(role === 'inbox' ? message.senderId : message.recipientId);
         return Object.assign(message, { otherUser: product.publicUser(other) });
-      });
+      }));
       return jsonResponse(res, 200, { messages });
     }
     const conversationVoice = /^\/api\/conversations\/([a-f0-9]{64})\/voice$/.exec(pathname);
     if (req.method === 'POST' && conversationVoice) {
-      const sender = user, members = product.getConversationMembers(sender, conversationVoice[1]);
+      const sender = user, members = await product.getConversationMembers(sender, conversationVoice[1]);
       if (!members) return jsonResponse(res, 403, { error: 'This device is not paired in that conversation.' });
       const id = req.headers['x-avcp-message-id'];
       const seq = Number(req.headers['x-avcp-seq']);
@@ -381,7 +409,7 @@ async function handleApi(req, res, pathname) {
       }
       const bytes = await readRaw(req, voiceStore.maxBytes);
       const receiver = members[0].id === sender.id ? members[1] : members[0];
-      const stored = voiceStore.put({ id, conversationId: conversationVoice[1], senderId: sender.id,
+      const stored = await voiceStore.put({ id, conversationId: conversationVoice[1], senderId: sender.id,
         recipientId: receiver.id, seq, durationMs, mimeType, createdAt }, bytes);
       const message = Object.assign({}, stored.message, { otherUser: product.publicUser(receiver) });
       sendJson(socketForUser(receiver.id), { type: 'voice-available', message });
@@ -392,20 +420,20 @@ async function handleApi(req, res, pathname) {
     const deliveredMatch = /^\/api\/voice\/messages\/([a-zA-Z0-9_-]{1,128})\/delivered$/.exec(pathname);
     const deleteMatch = /^\/api\/voice\/messages\/([a-zA-Z0-9_-]{1,128})$/.exec(pathname);
     if (req.method === 'GET' && audioMatch) {
-      const message = voiceStore.get(audioMatch[1]);
+      const message = await voiceStore.get(audioMatch[1]);
       if (!message || (message.senderId !== user.id && message.recipientId !== user.id)) return jsonResponse(res, 404, { error: 'Voice message not found.' });
-      const audioPath = voiceStore.getAudioPath(message.id);
+      const audioPath = await voiceStore.getAudioPath(message.id);
       res.writeHead(200, { 'Content-Type': message.mimeType, 'Content-Length': message.size, 'Cache-Control': 'private, no-store' });
       fs.createReadStream(audioPath).pipe(res); return;
     }
     if (req.method === 'POST' && deliveredMatch) {
-      const delivered = voiceStore.markDelivered(deliveredMatch[1], user.id);
+      const delivered = await voiceStore.markDelivered(deliveredMatch[1], user.id);
       if (!delivered) return jsonResponse(res, 404, { error: 'Voice message not found for this recipient.' });
       sendJson(socketForUser(delivered.senderId), { type: 'voice-status', message: delivered });
       return jsonResponse(res, 200, { message: delivered });
     }
     if (req.method === 'DELETE' && deleteMatch) {
-      if (!voiceStore.remove(deleteMatch[1], user.id)) return jsonResponse(res, 404, { error: 'Voice message not found.' });
+      if (!await voiceStore.remove(deleteMatch[1], user.id)) return jsonResponse(res, 404, { error: 'Voice message not found.' });
       return jsonResponse(res, 200, { ok: true });
     }
     return jsonResponse(res, 404, { error: 'Not found' });
@@ -622,25 +650,25 @@ function leaveRoom(ws) {
 
 function socketForUser(userId) { return productSockets.get(userId) || null; }
 
-function handleProductMessage(ws, msg) {
+async function handleProductMessage(ws, msg) {
   if (msg.type === 'product-auth') {
     if (ws.userId || ws.productAuthPending) { sendJson(ws, { type: 'product-error', message: 'This connection already has an identity.' }); ws.close(1008, 'Identity already set'); return; }
     ws.productAuthPending = true;
-    Promise.resolve(ws.accountSessionPromise).then(account => {
-      const user = account ? product.getUserById(product.ensureAccountUser(account.id, account.displayName).id) :
-        (allowGuestIdentities() ? product.getUser(msg.token) : null);
+    Promise.resolve(ws.accountSessionPromise).then(async account => {
+      const user = account ? (await product.getUserById(account.id) || await product.ensureAccountUser(account.id, account.displayName)) :
+        (allowGuestIdentities() ? await product.getUser(msg.token) : null);
       if (!user) { sendJson(ws, { type: 'product-error', message: 'Device identity is not authorized.' }); ws.close(1008, 'Unauthorized'); return; }
       ws.userId = user.id;
       ws.deviceToken = account ? null : msg.token;
       if (msg.lobby) productSockets.set(user.id, ws);
-      const profile = account ? product.meByUserId(user.id) : product.me(msg.token);
+      const profile = account ? await product.meByUserId(user.id) : await product.me(msg.token);
       sendJson(ws, { type: 'product-ready', user: product.publicUser(user), contacts: profile.contacts });
-      (user.contacts || []).forEach(contactId => sendJson(ws, { type: 'presence', userId: contactId, online: productSockets.has(contactId) }));
-      if (msg.lobby) sendPresence(user.id, true);
+      (profile.contacts || []).forEach(contact => sendJson(ws, { type: 'presence', userId: contact.id, online: productSockets.has(contact.id) }));
+      if (msg.lobby) sendPresence(user.id, true).catch(error => console.error('[presence] ' + error.message));
       ws.productAuthPending = false;
       const queued = ws.pendingProductMessages || [];
       ws.pendingProductMessages = [];
-      queued.forEach(queuedMessage => handleProductMessage(ws, queuedMessage));
+      queued.forEach(queuedMessage => handleProductMessage(ws, queuedMessage).catch(error => console.error('[websocket] ' + error.message)));
     }).catch(error => {
       ws.productAuthPending = false;
       console.error('[websocket-auth] Session lookup failed: ' + error.message);
@@ -682,9 +710,9 @@ function handleProductMessage(ws, msg) {
         callerContinuity: call.callerContinuity, recipientContinuity: call.recipientContinuity } });
     } else if (msg.type === 'call-reject' && ws.userId === call.recipientId && call.status === 'ringing') {
       const reason = msg.reason === 'busy' ? 'busy' : 'rejected';
-      endCall(call, reason);
+      await endCall(call, reason);
     } else if (msg.type === 'call-end') {
-      endCall(call, msg.reason || 'ended');
+      await endCall(call, msg.reason || 'ended');
     }
     return;
   }
@@ -695,7 +723,7 @@ function handleProductMessage(ws, msg) {
       sendJson(ws, { type: 'error', message: 'This call is no longer available.' });
       return;
     }
-    joinProductCall(ws, call);
+    await joinProductCall(ws, call);
     return;
   }
 }
@@ -740,10 +768,10 @@ wss.on('connection', function (ws, req) {
       return;
     }
 
-    if (msg.type === 'product-auth' || msg.type === 'call-accept' || msg.type === 'call-reject' || msg.type === 'call-end' || msg.type === 'call-live') { handleProductMessage(ws, msg); return; }
+    if (msg.type === 'product-auth' || msg.type === 'call-accept' || msg.type === 'call-reject' || msg.type === 'call-end' || msg.type === 'call-live') { handleProductMessage(ws, msg).catch(error => { console.error('[websocket] ' + error.message); sendJson(ws, { type: 'error', message: 'The request could not be completed.' }); }); return; }
     if (msg.type === 'join') {
       // Product calls require identity and an accepted call. Legacy research rooms remain available.
-      if (msg.callId) { handleProductMessage(ws, msg); return; }
+      if (msg.callId) { handleProductMessage(ws, msg).catch(error => console.error('[websocket] ' + error.message)); return; }
       if (process.env.NODE_ENV === 'production' && process.env.AVCP_ALLOW_LEGACY_RESEARCH_ROOMS !== 'true' && !ws.userId) {
         sendJson(ws, { type: 'error', message: 'Research rooms require an authenticated AVCP session.' }); return;
       }
@@ -769,7 +797,7 @@ wss.on('connection', function (ws, req) {
   ws.on('close', function () {
     leaveRoom(ws);
     markCallParticipantDisconnected(ws);
-    if (ws.userId && productSockets.get(ws.userId) === ws) { productSockets.delete(ws.userId); sendPresence(ws.userId, false); }
+    if (ws.userId && productSockets.get(ws.userId) === ws) { productSockets.delete(ws.userId); sendPresence(ws.userId, false).catch(error => console.error('[presence] ' + error.message)); }
   });
   ws.on('error', function (err) { console.log('WebSocket error: ' + err.message); });
 });
