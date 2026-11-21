@@ -220,6 +220,7 @@ function SettingsPage() {
       <label className="setting-row"><span><b>Microphone</b><small>For calls and voice notes</small></span><select value={audio?.preferences.inputDeviceId || ''} disabled={busy || !audio?.supported.inputSelection || replaceBlocked} onChange={(event) => void change(() => adapter!.audio.selectMicrophone(event.target.value), 'Microphone preference saved.')}><option value="">Default microphone</option>{devices.inputs.map((device) => <option key={device.deviceId} value={device.deviceId}>{device.label || 'Microphone'}</option>)}</select></label>
       <label className="setting-row"><span><b>Speaker / output</b><small>Output for calls</small></span><select value={audio?.preferences.outputDeviceId || ''} disabled={!outputSupported || busy} onChange={(event) => void change(() => adapter!.audio.selectOutput(event.target.value), 'Speaker preference saved.')}><option value="">System audio</option>{devices.outputs.map((device) => <option key={device.deviceId} value={device.deviceId}>{device.label || 'Audio output'}</option>)}</select></label>
       {!outputSupported && <p className="audio-help">This browser does not offer output-device selection. On Android, use system audio routing or connected earphones.</p>}
+      {audio?.supported.secureContext === false && <p className="audio-help" role="status">This page is using an insecure HTTP address. Android blocks microphone access, calls and voice recording here. Open AVCP through trusted HTTPS; localhost is only considered secure on the device running the browser.</p>}
       {processing.map(([name, label]) => <label className="setting-row processing-setting" key={name}><span><b>{label}</b><small>{audio?.effective[name] === undefined ? 'Browser default' : `Effective now: ${audio.effective[name] ? 'On' : 'Off'}`}</small></span><input type="checkbox" checked={audio?.preferences.processing?.[name] ?? audio?.effective[name] ?? false} disabled={busy || !audio?.supported.processing?.[name] || replaceBlocked} onChange={(event) => void change(() => adapter!.audio.setProcessing(name, event.target.checked), `${label} preference saved.`)} /></label>)}
       {replaceBlocked && <p className="audio-help">Microphone changes are paused while a test, voice recording or an audio transition is in progress.</p>}
       <section className="microphone-test" aria-labelledby="microphone-test-title"><div><p className="section-overline">MICROPHONE TEST</p><h3 id="microphone-test-title">Check your input</h3></div>
@@ -233,7 +234,17 @@ function SettingsPage() {
       <div className="settings-actions"><button className="inline-action" type="button" onClick={() => void refresh()}>Refresh devices</button></div>
     </section><aside className="settings-note"><p className="eyebrow">YOUR IDENTITY</p><h2>{account?.displayName || state.profileName || 'Guest profile'}</h2><p>{account ? account.email + ' · verified account' : 'Your guest identity and audio preferences stay on this device.'}</p>
       {account ? <button className="text-action" type="button" disabled={!!state.call} onClick={async () => { const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); if (response.ok) { setAccount(null); window.location.assign('/account'); } else notify('Could not sign out right now.'); }}>Sign out</button> : <Link className="text-action" to="/account">Create an account or sign in</Link>}
-      {!account && <button className="text-action" type="button" onClick={async () => { const name = window.prompt('What should people call you?', state.profileName || ''); if (!name?.trim() || !adapter) return; const result = await adapter.commands.saveDisplayName(name.trim()); notify(result.accepted ? 'Name updated.' : result.message || 'Could not update your name.'); }}>Change name</button>}
+      <button className="text-action" type="button" onClick={async () => {
+        const name = window.prompt('What should people call you?', account?.displayName || state.profileName || '');
+        if (!name?.trim() || !adapter) return;
+        const result = await adapter.commands.saveDisplayName(name.trim());
+        if (!result.accepted) { notify(result.message || 'Could not update your name.'); return; }
+        if (account) {
+          try { const response = await fetch('/api/auth/session', { credentials: 'same-origin' }); const data = await response.json(); if (response.ok && data.user) setAccount(data.user); }
+          catch { notify('Name saved. Reopen Settings if the updated name is not shown yet.'); return; }
+        }
+        notify('Name updated.');
+      }}>Change name</button>
       <div className="identity-line"><span className="person-monogram monogram-forest">{(account?.displayName || state.profileName || 'A')[0]}</span><span><b>{account?.displayName || state.profileName || 'AVCP guest'}</b><small>{account ? account.email : 'Guest identity · this device'}</small></span></div></aside></div>
   </div>;
 }
@@ -306,7 +317,7 @@ function AccountPage() {
   const title = mode === 'register' ? 'Create your account' : mode === 'forgot' ? 'Reset your password' : mode === 'reset' ? 'Choose a new password' : 'Sign in';
   return <div className="account-page"><PageHeading eyebrow="YOUR AVCP ACCOUNT" title={title} summary="Use a verified account to keep the same identity when you change devices." />
     <form className="account-card" onSubmit={(event) => void submit(event)}>
-      {mode === 'register' && <><label className="form-label" htmlFor="account-name">Name</label><input id="account-name" className="field" autoComplete="name" maxLength={48} required value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></>}
+      {mode === 'register' && <><label className="form-label" htmlFor="account-name">Name</label><input id="account-name" name="avcp-registration-display-name" className="field" autoComplete="off" maxLength={48} required value={displayName} onChange={(event) => setDisplayName(event.target.value)} /><small className="account-help">This is the name your contacts will see.</small></>}
       {mode !== 'reset' && <><label className="form-label" htmlFor="account-email">Email</label><input id="account-email" className="field" type="email" autoComplete="email" maxLength={254} required value={email} onChange={(event) => setEmail(event.target.value)} disabled={mode === 'forgot' ? false : undefined} /></>}
       {mode !== 'forgot' && <><label className="form-label" htmlFor="account-password">Password</label><input id="account-password" className="field" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={12} maxLength={128} required value={password} onChange={(event) => setPassword(event.target.value)} /><small className="account-help">Use 12–128 characters.</small></>}
       {error && <p className="account-error" role="alert">{error}</p>}{message && <p className="account-message" role="status">{message}</p>}

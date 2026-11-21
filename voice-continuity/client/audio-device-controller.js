@@ -30,7 +30,8 @@
     function supported() {
       var constraints = {};
       try { constraints = devices && devices.getSupportedConstraints ? devices.getSupportedConstraints() : {}; } catch (_) {}
-      return { inputEnumeration: !!(devices && devices.enumerateDevices), inputSelection: window.isSecureContext !== false && !!(devices && devices.getUserMedia),
+      return { secureContext: typeof window.isSecureContext === 'boolean' ? window.isSecureContext : null,
+        inputEnumeration: !!(devices && devices.enumerateDevices), inputSelection: window.isSecureContext !== false && !!(devices && devices.getUserMedia),
         outputEnumeration: !!(devices && devices.enumerateDevices),
         outputSelection: !!(options.outputElement && typeof options.outputElement.setSinkId === 'function'),
         processing: PROCESSING.reduce(function (result, name) { result[name] = constraints[name] === true; return result; }, {}) };
@@ -62,7 +63,9 @@
     }
     function apply(next) {
       var currentState = state() || {};
-      if (!devices || !devices.getUserMedia) return Promise.reject(new Error('Microphone access is unavailable in this browser or page context.'));
+      if (!devices || !devices.getUserMedia) return Promise.reject(new Error(window.isSecureContext === false
+        ? 'Microphone access is blocked because this page is not secure. Open AVCP over HTTPS; localhost is only treated as secure on the device running the browser.'
+        : 'Microphone access is unavailable in this browser. Check browser support and microphone permission.'));
       var previous = read();
       if (!currentState.stream) {
         if (!write(next)) return Promise.reject(new Error('Could not save audio preferences on this device.'));

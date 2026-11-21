@@ -97,3 +97,16 @@ test('unchanged processing controls preserve browser defaults and missing device
   assert.equal(devices.capabilities.processing.echoCancellation, true);
   assert.equal(devices.capabilities.processing.autoGainControl, false);
 });
+
+test('insecure LAN context is identified and microphone access explains the secure-origin requirement', async () => {
+  const create = loadController();
+  const context = { window: { isSecureContext: false }, Promise };
+  context.window.window = context.window;
+  context.window.AVC = {};
+  vm.runInNewContext(fs.readFileSync(path.join(clientDir, 'audio-device-controller.js'), 'utf8'), context,
+    { filename: 'audio-device-controller.js' });
+  const controller = context.window.AVC.audioDeviceController.create({ mediaDevices: { enumerateDevices: () => Promise.resolve([]) } });
+  assert.equal(controller.supported().secureContext, false);
+  assert.equal(controller.supported().inputSelection, false);
+  await assert.rejects(controller.selectInput('mic-1'), /not secure.*HTTPS/s);
+});

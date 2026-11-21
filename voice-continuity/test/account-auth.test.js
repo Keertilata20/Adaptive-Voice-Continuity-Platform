@@ -91,6 +91,8 @@ test('PostgreSQL-backed registration, verification, recovery and revocation', { 
     await migrate(pool);
     const registered = await auth.register({ email, password: 'first password 123', displayName: 'Test User' });
     userIds.push(registered.user.id);
+    assert.equal(registered.user.displayName, 'Test User', 'registration persists and returns the submitted account name');
+    assert.equal((await pool.query('SELECT display_name FROM users WHERE id=$1', [registered.user.id])).rows[0].display_name, 'Test User');
     assert.equal(registered.user.emailVerified, false);
     assert.equal(sent.at(-1).kind, 'verify');
     const verificationToken = new URL(sent.at(-1).url).searchParams.get('verify');

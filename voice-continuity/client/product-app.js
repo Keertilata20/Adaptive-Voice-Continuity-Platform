@@ -356,10 +356,14 @@
     var snapshot = AVC.audioSettingsState ? AVC.audioSettingsState() : {}, preferences = controller.read();
     var supported = controller.supported();
     $('microphoneTestStatus').textContent = navigator.mediaDevices && navigator.mediaDevices.getUserMedia
-      ? 'Start the test to request microphone access and see the input level.' : 'Microphone access requires a supported browser and a secure page (HTTPS or localhost).';
+      ? 'Start the test to request microphone access and see the input level.' : window.isSecureContext === false
+        ? 'Microphone, calls and voice recording are blocked on this LAN HTTP address. Open AVCP over trusted HTTPS; localhost is only secure on the device running the browser.'
+        : 'Microphone access is unavailable. Check browser support and microphone permission.';
     $('audioInputSelect').disabled = !supported.inputSelection;
     $('audioInputHelp').textContent = supported.inputSelection
-      ? 'Choose the input used for future calls and, while safely in LIVE, this call.' : 'This browser does not expose microphone device selection.';
+      ? 'Choose the input used for future calls and, while safely in LIVE, this call.' : window.isSecureContext === false
+        ? 'Microphone access is blocked on this LAN HTTP address. Use a trusted HTTPS origin on Android.'
+        : 'This browser does not expose microphone device selection.';
     var outputSelect = $('audioOutputSelect'), outputSupported = typeof $('remoteAudio').setSinkId === 'function';
     outputSelect.disabled = !outputSupported;
     $('audioOutputHelp').textContent = outputSupported
@@ -414,6 +418,13 @@
     stopMicrophoneTest();
     var generation = ++microphoneTestGeneration;
     if (!AVC.startMicrophoneTest) return Promise.reject(new Error('Microphone testing is unavailable.'));
+    if (window.isSecureContext === false || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      var accessMessage = window.isSecureContext === false
+        ? 'Microphone access is blocked on this LAN HTTP address. Open AVCP over trusted HTTPS; localhost is only secure on the device running the browser.'
+        : 'Microphone access is unavailable. Check browser support and microphone permission.';
+      $('microphoneTestStatus').textContent = accessMessage; microphoneTestError = accessMessage; publishProductState(false);
+      return Promise.reject(new Error(accessMessage));
+    }
     var AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) { $('microphoneTestStatus').textContent = 'Live input visualization is not supported by this browser.'; microphoneTestError = $('microphoneTestStatus').textContent; publishProductState(false); return Promise.reject(new Error(microphoneTestError)); }
     try {
