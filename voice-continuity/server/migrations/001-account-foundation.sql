@@ -122,8 +122,3 @@ CREATE TABLE voice_messages (
 );
 CREATE INDEX voice_messages_inbox ON voice_messages(recipient_id, created_at DESC);
 CREATE INDEX voice_messages_outbox ON voice_messages(sender_id, created_at DESC);
-
-CREATE TABLE schema_migrations (
-  version text PRIMARY KEY,
-  applied_at timestamptz NOT NULL DEFAULT now()
-);

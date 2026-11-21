@@ -71,6 +71,7 @@ test('account migration defines indexed relational product records and ownership
   assert.match(sql, /REFERENCES users\(id\) ON DELETE CASCADE/);
   assert.match(sql, /CHECK \(user_a < user_b\)/);
   assert.match(sql, /id text PRIMARY KEY/);
+  assert.doesNotMatch(sql, /CREATE TABLE schema_migrations/i, 'the migration runner owns the tracking table');
 });
 
 test('PostgreSQL-backed registration, verification, recovery and revocation', { skip: !process.env.AVCP_TEST_DATABASE_URL }, async () => {
