@@ -35,6 +35,7 @@ The central research contribution is the implementation and comparison of plugga
 | Foreground product experience | Product home, persistent guest profile, expiring/revocable pairing codes, contacts/presence, call history, incoming/outgoing call flow, active-call mute and microphone selection are implemented around the existing WebRTC client; foreground one-to-one calls were verified on a laptop and Android phone on 2026-11-18 |
 | Product call coordination | Authenticated WebSocket presence and server-coordinated ringing/accept/reject/busy/cancel/missed/end lifecycle are implemented and verified on two physical devices; calls require both apps open |
 | Product service persistence | Guest identities, pair relationships, and invitations persist in a local JSON store; call state and presence remain in memory |
+| Registered account foundation | Email/password registration, email verification, reset, revocable HttpOnly sessions, and versioned PostgreSQL account schema are implemented; registered account identities are stable across devices on the same server. Pairing, call-history and voice metadata still use their legacy file stores. |
 | PWA shell | Install manifest, app icon, and cached foreground shell are added; offline calling is not supported |
 
 P1/P2/P3 apply real-source proposals to the local outgoing WebRTC audio track. In a consented product call, a successful ASYNC handoff starts microphone recording and durable chunking; a LIVE return waits for the current chunk to be stored locally before restoring the microphone. Simulated proposals remain dry-run, and manual research recording/transfer controls remain available. This is foreground prototype behavior and does not promise seamless audio.
@@ -44,6 +45,7 @@ P1/P2/P3 apply real-source proposals to the local outgoing WebRTC audio track. I
 1. Verify automatic continuity between physical devices under controlled real-network degradation and recovery for P1/P2/P3.
 2. Improve TURN/ICE recovery and test on mobile data and varied networks.
 3. Review the nine-run descriptive comparison, retain its evidence caveats, and conduct broader repeats before making comparative performance claims.
+4. Move pairing, conversation, call-history and voice-message metadata to PostgreSQL and implement a peer-confirmed legacy guest-data claim flow before beta.
 
 The P1 end-to-end handoff milestone is complete. Real-browser P2/P3 handoff runs and a nine-run paired P1/P2/P3 comparison are documented. The comparison is descriptive; broader independent trials and stronger control evidence are still needed before making comparative performance or superiority claims.
 
@@ -92,6 +94,8 @@ npm install
 npm start
 ```
 
+Registered accounts require PostgreSQL and SMTP configuration. See [`voice-continuity/docs/account-auth-postgres.md`](voice-continuity/docs/account-auth-postgres.md) for local PostgreSQL/Mailpit setup, migration commands, and security boundaries. Local guest mode remains available; production disables guest identities by default.
+
 Open `http://localhost:3000` in two browsers. Create a display name on each device, create an invitation on one, and enter its code on the other. Select the paired person and call; the recipient must have AVCP open to receive the incoming call. Use headphones to reduce feedback. The monitor starts after the WebRTC connection reaches `connected`.
 
 The product interface is foreground-only. The research and verification controls remain in the page's “Research and diagnostics” section. To run the legacy room-based research path, open that section and use its room controls. Product pairing data is stored in `voice-continuity/server/data.json` and is excluded from git.
@@ -115,8 +119,8 @@ Select a policy with the `policy` query parameter, for example `?policy=p2-dam` 
 - The live media path has been verified on the same Wi-Fi, not across mobile data or a broad range of networks.
 - The automatic continuity feature has automated test coverage but has not yet been verified end to end on two physical devices. Chunking restarts MediaRecorder and creates recording boundaries/gaps; audio is not seamless.
 - Recording and delivery require a foreground open app. Background calls, push notifications, TURN, ICE restart, and production deployment are not implemented. Browser background throttling and IndexedDB eviction can affect recovery and pending data.
-- Voice message audio and metadata are stored in local server files for up to seven days (lazy retention cleanup); this prototype does not provide production-grade encryption-at-rest, account recovery, or multi-server durability.
-- Guest identity is stored in browser local storage and the server JSON file. Clearing browser data loses the device credential. This is not a production account or recovery system.
+- Voice message audio and metadata are stored in local server files for up to seven days (lazy retention cleanup); this prototype does not provide production-grade encryption-at-rest or multi-server durability.
+- Registered accounts now have email verification and password reset, but email delivery and recovery operations still require production configuration and testing. Legacy guest identity remains in browser local storage and the server JSON file; clearing browser data loses that guest credential.
 - Incoming calls require the recipient's app to be open and connected. Mobile background calling, push notifications, and native calling behavior are not implemented.
 - Call history is local to the browser. Pairing and voice messages persist in local files; live call state and presence are in memory.
 - Probe messages are intentionally small. They help detect delay, packet loss, and outages but do not prove that the path can carry usable live audio bandwidth.

@@ -26,6 +26,16 @@ function createProductStore(filename) {
   const id = () => crypto.randomBytes(16).toString('hex');
   const safeUser = user => ({ id: user.id, displayName: user.displayName, createdAt: user.createdAt });
   function userForToken(token) { const uid = state.tokens[token]; return uid && state.users[uid]; }
+  function ensureAccountUser(accountId, displayName) {
+    if (typeof accountId !== 'string' || !/^[0-9a-f-]{36}$/i.test(accountId)) throw new Error('Invalid account identity.');
+    const name = String(displayName || '').trim().slice(0, 48);
+    if (!name) throw new Error('Choose a display name first.');
+    let user = state.users[accountId];
+    if (!user) user = state.users[accountId] = { id: accountId, displayName: name, createdAt: Date.now(), contacts: [], account: true };
+    else { user.displayName = name; user.account = true; user.contacts = user.contacts || []; }
+    persist();
+    return safeUser(user);
+  }
   function contactsFor(user) {
     return (user.contacts || []).map(uid => state.users[uid]).filter(Boolean).map(contact =>
       Object.assign(safeUser(contact), { conversationId: conversationIdFor(user.id, contact.id) }));
@@ -48,16 +58,16 @@ function createProductStore(filename) {
     if (!user) return null;
     return { user: safeUser(user), contacts: contactsFor(user) };
   }
-  function createInvitation(token) {
-    const owner = userForToken(token);
+  function createInvitationFor(owner) {
     if (!owner) throw new Error('Sign in again to create an invitation.');
     const code = crypto.randomBytes(12).toString('base64url');
     state.invitations[code] = { code, ownerId: owner.id, createdAt: Date.now(), expiresAt: Date.now() + 30 * 60 * 1000 };
     persist();
     return { code, expiresAt: state.invitations[code].expiresAt };
   }
-  function pair(token, code) {
-    const user = userForToken(token), invite = state.invitations[String(code || '')];
+  function createInvitation(token) { return createInvitationFor(userForToken(token)); }
+  function pairFor(user, code) {
+    const invite = state.invitations[String(code || '')];
     if (!user) throw new Error('Sign in again to pair a contact.');
     if (!invite || invite.expiresAt < Date.now() || invite.ownerId === user.id) throw new Error('That invitation is invalid, expired, or belongs to this device.');
     const owner = state.users[invite.ownerId];
@@ -70,7 +80,14 @@ function createProductStore(filename) {
     persist();
     return { user: safeUser(user), contact: safeUser(owner), contacts: contactsFor(user) };
   }
+  function pair(token, code) { return pairFor(userForToken(token), code); }
   function getUser(token) { return userForToken(token) || null; }
+  function getUserById(userId) { return state.users[userId] || null; }
+  function meByUserId(userId) {
+    const user = getUserById(userId);
+    if (!user) return null;
+    return { user: safeUser(user), contacts: contactsFor(user) };
+  }
   function getContact(owner, contactId) {
     if (!owner || !(owner.contacts || []).includes(contactId)) return null;
     return state.users[contactId] || null;
@@ -111,7 +128,7 @@ function createProductStore(filename) {
       });
   }
   function publicUser(user) { return user && safeUser(user); }
-  return { createUser, me, createInvitation, pair, getUser, getContact,
+  return { createUser, ensureAccountUser, me, meByUserId, createInvitation, createInvitationFor, pair, pairFor, getUser, getUserById, getContact,
     getConversationMembers, conversationIdFor, recordCallHistory, callHistoryFor, publicUser, state, persist };
 }
 

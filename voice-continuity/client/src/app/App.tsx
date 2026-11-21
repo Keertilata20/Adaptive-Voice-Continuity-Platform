@@ -1,14 +1,18 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { LegacyProductAdapter } from '../services/avcp-bridge/legacy-product-adapter';
 import { initialAVCPSnapshot, type AVCPViewState, type AudioSettingsSnapshot, type ContactSummary, type VoiceMessageSummary } from '../services/avcp-bridge/contracts';
 
+type AccountUser = { id: string; email: string; displayName: string; emailVerified: boolean };
 type ProductContextValue = {
   adapter: LegacyProductAdapter | null;
   state: AVCPViewState;
   notify: (message: string) => void;
+  account: AccountUser | null;
+  setAccount: (account: AccountUser | null) => void;
+  accountRequired: boolean;
 };
-const ProductContext = createContext<ProductContextValue>({ adapter: null, state: initialAVCPSnapshot, notify: () => undefined });
+const ProductContext = createContext<ProductContextValue>({ adapter: null, state: initialAVCPSnapshot, notify: () => undefined, account: null, setAccount: () => undefined, accountRequired: false });
 const useProduct = () => useContext(ProductContext);
 
 const navItems = [
@@ -189,7 +193,7 @@ function CallsPage() {
 }
 
 function SettingsPage() {
-  const { adapter, state, notify } = useProduct();
+  const { adapter, state, notify, account, setAccount } = useProduct();
   const [audio, setAudio] = useState<AudioSettingsSnapshot | null>(null);
   const [devices, setDevices] = useState<{ inputs: Array<{ deviceId: string; label: string; kind: string }>; outputs: Array<{ deviceId: string; label: string; kind: string }> }>({ inputs: [], outputs: [] });
   const [busy, setBusy] = useState(false);
@@ -227,7 +231,92 @@ function SettingsPage() {
         {sampleUrl && <audio className="microphone-sample-player" controls preload="none" src={sampleUrl} aria-label="Recorded microphone sample" />}
       </section>
       <div className="settings-actions"><button className="inline-action" type="button" onClick={() => void refresh()}>Refresh devices</button></div>
-    </section><aside className="settings-note"><p className="eyebrow">YOUR IDENTITY</p><h2>{state.profileName || 'Guest profile'}</h2><p>Your guest identity and audio preferences stay on this device.</p><button className="text-action" type="button" onClick={async () => { const name = window.prompt('What should people call you?', state.profileName || ''); if (!name?.trim() || !adapter) return; const result = await adapter.commands.saveDisplayName(name.trim()); notify(result.accepted ? 'Name updated.' : result.message || 'Could not update your name.'); }}>Change name</button><div className="identity-line"><span className="person-monogram monogram-forest">{(state.profileName || 'A')[0]}</span><span><b>{state.profileName || 'AVCP guest'}</b><small>Guest identity · this device</small></span></div></aside></div>
+    </section><aside className="settings-note"><p className="eyebrow">YOUR IDENTITY</p><h2>{account?.displayName || state.profileName || 'Guest profile'}</h2><p>{account ? account.email + ' · verified account' : 'Your guest identity and audio preferences stay on this device.'}</p>
+      {account ? <button className="text-action" type="button" disabled={!!state.call} onClick={async () => { const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); if (response.ok) { setAccount(null); window.location.assign('/account'); } else notify('Could not sign out right now.'); }}>Sign out</button> : <Link className="text-action" to="/account">Create an account or sign in</Link>}
+      {!account && <button className="text-action" type="button" onClick={async () => { const name = window.prompt('What should people call you?', state.profileName || ''); if (!name?.trim() || !adapter) return; const result = await adapter.commands.saveDisplayName(name.trim()); notify(result.accepted ? 'Name updated.' : result.message || 'Could not update your name.'); }}>Change name</button>}
+      <div className="identity-line"><span className="person-monogram monogram-forest">{(account?.displayName || state.profileName || 'A')[0]}</span><span><b>{account?.displayName || state.profileName || 'AVCP guest'}</b><small>{account ? account.email : 'Guest identity · this device'}</small></span></div></aside></div>
+  </div>;
+}
+
+function AccountPage() {
+  const { account, setAccount, state, accountRequired } = useProduct();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [actionTokens] = useState(() => { const params = new URLSearchParams(location.search); return { verify: params.get('verify'), reset: params.get('reset') }; });
+  const verificationToken = actionTokens.verify;
+  const resetToken = actionTokens.reset;
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(resetToken ? 'reset' : 'login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [emailLink, setEmailLink] = useState('');
+  const verificationStarted = useRef('');
+
+  useEffect(() => {
+    if (!verificationToken || verificationStarted.current === verificationToken) return;
+    verificationStarted.current = verificationToken;
+    setBusy(true);
+    window.history.replaceState({}, '', '/account');
+    fetch('/api/auth/verify', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: verificationToken }) })
+      .then(async (response) => { const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Could not verify email.'); return data; })
+      .then((data) => { setAccount(data.user); window.location.assign('/conversations'); })
+      .catch((reason) => { setError(reason instanceof Error ? reason.message : 'Could not verify email.'); })
+      .finally(() => setBusy(false));
+  }, [verificationToken, setAccount]);
+
+  useEffect(() => { if (resetToken) window.history.replaceState({}, '', '/account'); }, [resetToken]);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault(); setBusy(true); setError(''); setMessage(''); setEmailLink('');
+    try {
+      const route = mode === 'register' ? '/api/auth/register' : mode === 'login' ? '/api/auth/login' : mode === 'forgot' ? '/api/auth/forgot-password' : '/api/auth/reset-password';
+      const body = mode === 'register' ? { email, password, displayName } : mode === 'forgot' ? { email } : mode === 'reset' ? { token: resetToken, password } : { email, password };
+      const response = await fetch(route, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Account request failed.');
+      if (mode === 'login') { setAccount(data.user); window.location.assign('/conversations'); return; }
+      if (mode === 'register') {
+        setEmail(email.toLowerCase()); setMessage('Your account is ready. Verify your email before signing in.');
+        if (data.verificationUrl) setEmailLink(data.verificationUrl);
+      } else if (mode === 'forgot') {
+        setMessage('If an account exists for that address, a password-reset email is on its way.');
+        if (data.resetUrl) setEmailLink(data.resetUrl);
+      } else {
+        setMessage('Password updated. Please sign in with your new password.'); setMode('login'); window.history.replaceState({}, '', '/account');
+      }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Account request failed.'); }
+    finally { setBusy(false); }
+  };
+
+  const resend = async () => {
+    setBusy(true); setError('');
+    try {
+      const response = await fetch('/api/auth/verification/resend', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+      const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Could not send a verification email.');
+      setMessage('If this account still needs verification, a new email is on its way.'); if (data.verificationUrl) setEmailLink(data.verificationUrl);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not send a verification email.'); }
+    finally { setBusy(false); }
+  };
+
+  if (account && !verificationToken && !resetToken) return <div className="account-page"><PageHeading eyebrow="YOUR AVCP ACCOUNT" title="You’re signed in" summary="Your verified account can be used on another device." /><section className="account-card"><div className="identity-line"><span className="person-monogram monogram-forest">{account.displayName[0]}</span><span><b>{account.displayName}</b><small>{account.email} · verified</small></span></div><p>Pairing and call history are held by this AVCP server. Existing guest profiles remain separate until their owners deliberately pair again.</p><button className="clay-button" type="button" onClick={() => navigate('/conversations')}>Back to conversations <span>↗</span></button><button className="text-action" type="button" disabled={!!state.call} onClick={async () => { const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); if (response.ok) { setAccount(null); window.location.assign('/account'); } }}>Sign out</button></section></div>;
+
+  const title = mode === 'register' ? 'Create your account' : mode === 'forgot' ? 'Reset your password' : mode === 'reset' ? 'Choose a new password' : 'Sign in';
+  return <div className="account-page"><PageHeading eyebrow="YOUR AVCP ACCOUNT" title={title} summary="Use a verified account to keep the same identity when you change devices." />
+    <form className="account-card" onSubmit={(event) => void submit(event)}>
+      {mode === 'register' && <><label className="form-label" htmlFor="account-name">Name</label><input id="account-name" className="field" autoComplete="name" maxLength={48} required value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></>}
+      {mode !== 'reset' && <><label className="form-label" htmlFor="account-email">Email</label><input id="account-email" className="field" type="email" autoComplete="email" maxLength={254} required value={email} onChange={(event) => setEmail(event.target.value)} disabled={mode === 'forgot' ? false : undefined} /></>}
+      {mode !== 'forgot' && <><label className="form-label" htmlFor="account-password">Password</label><input id="account-password" className="field" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={12} maxLength={128} required value={password} onChange={(event) => setPassword(event.target.value)} /><small className="account-help">Use 12–128 characters.</small></>}
+      {error && <p className="account-error" role="alert">{error}</p>}{message && <p className="account-message" role="status">{message}</p>}
+      {emailLink && <p className="account-message">Local development email link: <a href={emailLink}>open link</a></p>}
+      <button className="clay-button" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : mode === 'reset' ? 'Update password' : 'Sign in'} <span>↗</span></button>
+      {mode === 'register' && (message || error) && email && <button className="text-action" type="button" disabled={busy} onClick={() => void resend()}>Send verification email again</button>}
+      {mode === 'login' && error.toLowerCase().includes('verify your email') && email && <button className="text-action" type="button" disabled={busy} onClick={() => void resend()}>Resend verification email</button>}
+      <div className="account-links">{mode === 'login' && <><button type="button" onClick={() => setMode('register')}>Create account</button><button type="button" onClick={() => setMode('forgot')}>Forgot password?</button></>}{mode !== 'login' && <button type="button" onClick={() => { setMode('login'); setError(''); setMessage(''); }}>Back to sign in</button>}</div>
+      {!accountRequired ? <p className="account-help">Already using AVCP as a guest? Your guest identity remains available on this device. <Link to="/conversations">Continue as guest</Link></p> : <p className="account-help">A verified account is required to use AVCP in this environment.</p>}
+    </form>
   </div>;
 }
 
@@ -263,6 +352,8 @@ function App() {
   const [adapter, setAdapter] = useState<LegacyProductAdapter | null>(null);
   const [state, setState] = useState<AVCPViewState>(initialAVCPSnapshot);
   const [notice, setNotice] = useState('');
+  const [account, setAccount] = useState<AccountUser | null>(null);
+  const [accountRequired, setAccountRequired] = useState(false);
   const location = useLocation();
   const notify = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 3600); };
 
@@ -276,23 +367,31 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let alive = true;
+    fetch('/api/auth/session', { credentials: 'same-origin' }).then((response) => response.json()).then((data) => { if (alive) { setAccount(data.user || null); setAccountRequired(data.accountRequired === true); } }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
     if (location.pathname.endsWith('/research')) void adapter?.commands.showResearch(true);
     else void adapter?.commands.showResearch(false);
   }, [adapter, location.pathname]);
 
-  const context = useMemo(() => ({ adapter, state, notify }), [adapter, state]);
+  const context = useMemo(() => ({ adapter, state, notify, account, setAccount, accountRequired }), [adapter, state, notify, account, accountRequired]);
   const connectionText = state.serverConnection === 'online' ? 'Ready to call' : state.serverConnection === 'connecting' ? 'Connecting…' : 'Reconnecting…';
+  const protectedScreen = (screen: ReactNode) => accountRequired && !account ? <Navigate to={`/account${location.search}`} replace /> : screen;
   return <ProductContext.Provider value={context}>
     <iframe ref={frameRef} className={`engine-frame${location.pathname.endsWith('/research') ? ' engine-frame-research' : ''}`} src="/__avcp_legacy/index.html?runtime=1" title="AVCP communication services" allow="microphone; autoplay" tabIndex={-1} aria-hidden="true" />
-    <header className="masthead"><Link className="wordmark" to="/conversations" aria-label="AVCP conversations"><span className="wordmark-symbol"><Mark /></span><span>AVCP</span></Link><span className="profile-chip"><span className={`connection-dot ${state.serverConnection}`} />{state.profileName || connectionText}</span></header>
+    <header className="masthead"><Link className="wordmark" to="/conversations" aria-label="AVCP conversations"><span className="wordmark-symbol"><Mark /></span><span>AVCP</span></Link><Link className="profile-chip account-entry" to="/account"><span className={`connection-dot ${state.serverConnection}`} />{account?.displayName || state.profileName || connectionText}</Link></header>
     <div className="application-frame"><aside className="side-rail"><div className="rail-label">YOUR AVCP</div><Navigation /><div className="rail-bottom"><span className="rail-avatar">{state.profileName?.[0] || 'A'}</span><span><b>{state.profileName || 'Guest profile'}</b><small>On this device</small></span></div></aside>
       <main className={`screen screen-${location.pathname.split('/').filter(Boolean).at(-1) || 'conversations'}`}><Routes>
-        <Route path="/" element={<Navigate to="/conversations" replace />} />
-        <Route path="/conversations" element={<ConversationsPage />} />
-        <Route path="/contacts" element={<ContactsPage />} />
-        <Route path="/calls" element={<CallsPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="/research" element={<ResearchPage />} />
+        <Route path="/" element={new URLSearchParams(location.search).has('verify') || new URLSearchParams(location.search).has('reset') ? <Navigate to={`/account${location.search}`} replace /> : <Navigate to="/conversations" replace />} />
+        <Route path="/conversations" element={protectedScreen(<ConversationsPage />)} />
+        <Route path="/contacts" element={protectedScreen(<ContactsPage />)} />
+        <Route path="/calls" element={protectedScreen(<CallsPage />)} />
+        <Route path="/settings" element={protectedScreen(<SettingsPage />)} />
+        <Route path="/research" element={protectedScreen(<ResearchPage />)} />
+        <Route path="/account" element={<AccountPage />} />
         <Route path="*" element={<Navigate to="/conversations" replace />} />
       </Routes></main>
     </div>

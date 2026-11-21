@@ -11,6 +11,9 @@ const WebSocket = require('ws');
 const crypto = require('crypto');
 const { createProductStore } = require('./product');
 const { createVoiceStore } = require('./voice-store');
+const { createDatabase } = require('./db');
+const { createEmailSender } = require('./email');
+const { createAccountAuth, SESSION_COOKIE } = require('./account-auth');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const CLIENT_DIR = path.join(__dirname, '..', 'client');
@@ -21,8 +24,13 @@ const RECONNECT_GRACE_MS = Math.max(1000, Number(process.env.AVCP_RECONNECT_GRAC
 const MAX_VOICE_BYTES = 192 * 1024;
 const ALLOWED_AUDIO_TYPES = ['audio/webm', 'audio/ogg', 'audio/mp4'];
 const product = createProductStore(process.env.AVCP_DATA_FILE || path.join(__dirname, 'data.json'));
+const authPool = createDatabase();
+const mailer = createEmailSender();
+const accountAuth = authPool ? createAccountAuth(authPool, mailer) : null;
+const authRateLimits = new Map();
 const productSockets = new Map();
 const calls = new Map();
+let websocketServer = null;
 const voiceDirectory = process.env.AVCP_VOICE_DIR || path.join(__dirname, 'voice-messages');
 const voiceStore = createVoiceStore(path.join(voiceDirectory, 'index.json'), voiceDirectory);
 
@@ -164,6 +172,97 @@ const MIME = {
 function jsonResponse(res, status, value) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(value));
+  return true;
+}
+
+function rateLimit(req, key, limit, windowMs) {
+  const ip = req.socket.remoteAddress || 'unknown', id = ip + ':' + key, now = Date.now();
+  let record = authRateLimits.get(id);
+  if (!record || record.until <= now) record = { count: 0, until: now + windowMs };
+  record.count += 1; authRateLimits.set(id, record);
+  if (authRateLimits.size > 5000) for (const [key, item] of authRateLimits) if (item.until <= now) authRateLimits.delete(key);
+  return record.count <= limit;
+}
+
+function requestIsSameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    return parsed.host.toLowerCase() === String(host || '').toLowerCase();
+  } catch (_) { return false; }
+}
+
+function secureCookieRequest(req) {
+  return process.env.AVCP_COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production' || req.headers['x-forwarded-proto'] === 'https';
+}
+
+function allowGuestIdentities() {
+  if (process.env.AVCP_ALLOW_GUEST_IDENTITIES === 'false') return false;
+  return process.env.NODE_ENV !== 'production' || process.env.AVCP_ALLOW_GUEST_IDENTITIES === 'true';
+}
+
+async function accountRoutes(req, res, pathname) {
+  if (!pathname.startsWith('/api/auth/')) return false;
+  if (pathname === '/api/auth/session' && req.method === 'GET') {
+    try {
+      const user = accountAuth ? await accountAuth.sessionFromRequest(req) : null;
+      return jsonResponse(res, 200, { user, accountRequired: !allowGuestIdentities() });
+    } catch (error) {
+      console.error('[auth] Session lookup failed: ' + error.message);
+      return jsonResponse(res, 503, { user: null, accountRequired: !allowGuestIdentities(), error: 'Account services are not ready. Check the database migration and connection.' });
+    }
+  }
+  if (!accountAuth) { jsonResponse(res, 503, { error: 'Account services are unavailable. Configure PostgreSQL and run database migrations.' }); return true; }
+  if (!requestIsSameOrigin(req)) { jsonResponse(res, 403, { error: 'This request did not come from AVCP.' }); return true; }
+  try {
+    if (req.method === 'POST' && pathname === '/api/auth/register') {
+      if (!rateLimit(req, 'register', 5, 60 * 60 * 1000)) return jsonResponse(res, 429, { error: 'Too many sign-up attempts. Try again later.' });
+      return jsonResponse(res, 201, await accountAuth.register(await readJson(req)));
+    }
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
+      if (!rateLimit(req, 'login', 10, 15 * 60 * 1000)) return jsonResponse(res, 429, { error: 'Too many sign-in attempts. Try again later.' });
+      const session = await accountAuth.login(await readJson(req));
+      res.setHeader('Set-Cookie', accountAuth.cookie(session.token, session.expiresAt, secureCookieRequest(req)));
+      return jsonResponse(res, 200, { user: session.user });
+    }
+    if (req.method === 'POST' && pathname === '/api/auth/verify') {
+      if (!rateLimit(req, 'verify', 20, 15 * 60 * 1000)) return jsonResponse(res, 429, { error: 'Too many verification attempts. Try again later.' });
+      const session = await accountAuth.verifyEmail((await readJson(req)).token);
+      res.setHeader('Set-Cookie', accountAuth.cookie(session.token, session.expiresAt, secureCookieRequest(req)));
+      return jsonResponse(res, 200, { user: session.user });
+    }
+    if (req.method === 'POST' && pathname === '/api/auth/verification/resend') {
+      if (!rateLimit(req, 'resend-verification', 5, 60 * 60 * 1000)) return jsonResponse(res, 429, { error: 'Too many email requests. Try again later.' });
+      return jsonResponse(res, 200, await accountAuth.resendVerification((await readJson(req)).email));
+    }
+    if (req.method === 'POST' && pathname === '/api/auth/forgot-password') {
+      if (!rateLimit(req, 'forgot-password', 5, 60 * 60 * 1000)) return jsonResponse(res, 429, { error: 'Too many recovery requests. Try again later.' });
+      return jsonResponse(res, 202, await accountAuth.requestPasswordReset((await readJson(req)).email));
+    }
+    if (req.method === 'POST' && pathname === '/api/auth/reset-password') {
+      if (!rateLimit(req, 'reset-password', 10, 15 * 60 * 1000)) return jsonResponse(res, 429, { error: 'Too many reset attempts. Try again later.' });
+      const body = await readJson(req);
+      const result = await accountAuth.resetPassword(body.token, body.password);
+      res.setHeader('Set-Cookie', accountAuth.clearCookie(secureCookieRequest(req)));
+      if (websocketServer) websocketServer.clients.forEach(socket => { if (socket.userId === result.userId) socket.close(4003, 'Password reset; sign in again'); });
+      return jsonResponse(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      const token = accountAuth.tokenFromRequest(req), user = await accountAuth.sessionFromRequest(req);
+      await accountAuth.revokeSession(token);
+      res.setHeader('Set-Cookie', accountAuth.clearCookie(secureCookieRequest(req)));
+      if (user && websocketServer) websocketServer.clients.forEach(socket => { if (socket.userId === user.id) socket.close(1000, 'Signed out'); });
+      return jsonResponse(res, 200, { ok: true });
+    }
+    jsonResponse(res, 404, { error: 'Not found' }); return true;
+  } catch (error) {
+    if (error.code === '23505') return jsonResponse(res, 409, { error: 'An account already exists for this email address.' });
+    if (error.statusCode) return jsonResponse(res, error.statusCode, { error: error.message, unverified: error.unverified || false, email: error.email });
+    console.error('[auth] Request failed: ' + error.message);
+    return jsonResponse(res, 500, { error: 'Account request could not be completed. Check server and email configuration.' });
+  }
 }
 
 function readJson(req) {
@@ -201,37 +300,46 @@ function sendPresence(userId, isOnline) {
 
 async function handleApi(req, res, pathname) {
   try {
+    if (await accountRoutes(req, res, pathname)) return;
     if (req.method === 'POST' && pathname === '/api/profile') {
       const body = await readJson(req);
+      const account = accountAuth && await accountAuth.sessionFromRequest(req);
+      if (account) {
+        const savedAccount = body.displayName ? await accountAuth.updateDisplayName(account.id, body.displayName) : account;
+        return jsonResponse(res, 200, { user: product.ensureAccountUser(savedAccount.id, savedAccount.displayName) });
+      }
+      if (!allowGuestIdentities()) return jsonResponse(res, 401, { error: 'Sign in with a verified AVCP account to continue.' });
       return jsonResponse(res, 200, { user: product.createUser(body.token, body.displayName) });
     }
     const token = bearer(req);
-    if (!token || !product.getUser(token)) return jsonResponse(res, 401, { error: 'Device identity is not authorized.' });
-    if (req.method === 'GET' && pathname === '/api/me') return jsonResponse(res, 200, product.me(token));
+    const account = accountAuth && await accountAuth.sessionFromRequest(req);
+    if (!account && (!allowGuestIdentities() || !token || !product.getUser(token))) return jsonResponse(res, 401, { error: 'Sign in with a verified AVCP account to continue.' });
+    const user = account ? (product.getUserById(account.id) || product.getUserById(product.ensureAccountUser(account.id, account.displayName).id)) : product.getUser(token);
+    const me = () => account ? product.meByUserId(user.id) : product.me(token);
+    if (req.method === 'GET' && pathname === '/api/me') return jsonResponse(res, 200, me());
     if (req.method === 'GET' && pathname === '/api/call-history') {
-      const user = product.getUser(token);
       return jsonResponse(res, 200, { calls: product.callHistoryFor(user.id) });
     }
     if (req.method === 'GET' && pathname === '/api/calls/active') {
-      const user = product.getUser(token), call = activeCallFor(user.id);
+      const call = activeCallFor(user.id);
       return jsonResponse(res, 200, { call: call ? callView(call, user.id) : null });
     }
-    if (req.method === 'POST' && pathname === '/api/invitations') return jsonResponse(res, 201, product.createInvitation(token));
+    if (req.method === 'POST' && pathname === '/api/invitations') return jsonResponse(res, 201, account ? product.createInvitationFor(user) : product.createInvitation(token));
     if (req.method === 'DELETE' && pathname.indexOf('/api/invitations/') === 0) {
       const code = decodeURIComponent(pathname.slice('/api/invitations/'.length));
-      const invite = product.state.invitations[code], owner = product.getUser(token);
-      if (!invite || invite.ownerId !== owner.id) return jsonResponse(res, 404, { error: 'Invitation not found.' });
+      const invite = product.state.invitations[code];
+      if (!invite || invite.ownerId !== user.id) return jsonResponse(res, 404, { error: 'Invitation not found.' });
       delete product.state.invitations[code]; product.persist();
       return jsonResponse(res, 200, { ok: true });
     }
     if (req.method === 'POST' && pathname === '/api/pair') {
       const body = await readJson(req);
-      const paired = product.pair(token, body.code);
-      sendJson(socketForUser(paired.contact.id), { type: 'contact-added', contact: product.publicUser(product.getUser(token)) });
+      const paired = account ? product.pairFor(user, body.code) : product.pair(token, body.code);
+      sendJson(socketForUser(paired.contact.id), { type: 'contact-added', contact: product.publicUser(user) });
       return jsonResponse(res, 200, paired);
     }
     if (req.method === 'POST' && pathname === '/api/calls') {
-      const body = await readJson(req), caller = product.getUser(token);
+      const body = await readJson(req), caller = user;
       const contact = product.getContact(caller, body.contactId);
       if (!contact) return jsonResponse(res, 403, { error: 'Pair with this person before calling.' });
       if (!productSockets.has(contact.id)) return jsonResponse(res, 409, { error: 'This contact is offline. Calls are available while both apps are open.' });
@@ -251,7 +359,7 @@ async function handleApi(req, res, pathname) {
     const inboxMatch = /^\/api\/voice\/(inbox|outbox)$/.exec(pathname);
     if (req.method === 'GET' && inboxMatch) {
       const role = inboxMatch[1] === 'inbox' ? 'inbox' : 'outbox';
-      const messages = voiceStore.listFor(product.getUser(token).id, role).map(message => {
+      const messages = voiceStore.listFor(user.id, role).map(message => {
         const other = product.state.users[role === 'inbox' ? message.senderId : message.recipientId];
         return Object.assign(message, { otherUser: product.publicUser(other) });
       });
@@ -259,7 +367,7 @@ async function handleApi(req, res, pathname) {
     }
     const conversationVoice = /^\/api\/conversations\/([a-f0-9]{64})\/voice$/.exec(pathname);
     if (req.method === 'POST' && conversationVoice) {
-      const sender = product.getUser(token), members = product.getConversationMembers(sender, conversationVoice[1]);
+      const sender = user, members = product.getConversationMembers(sender, conversationVoice[1]);
       if (!members) return jsonResponse(res, 403, { error: 'This device is not paired in that conversation.' });
       const id = req.headers['x-avcp-message-id'];
       const seq = Number(req.headers['x-avcp-seq']);
@@ -284,20 +392,20 @@ async function handleApi(req, res, pathname) {
     const deliveredMatch = /^\/api\/voice\/messages\/([a-zA-Z0-9_-]{1,128})\/delivered$/.exec(pathname);
     const deleteMatch = /^\/api\/voice\/messages\/([a-zA-Z0-9_-]{1,128})$/.exec(pathname);
     if (req.method === 'GET' && audioMatch) {
-      const message = voiceStore.get(audioMatch[1]), user = product.getUser(token);
+      const message = voiceStore.get(audioMatch[1]);
       if (!message || (message.senderId !== user.id && message.recipientId !== user.id)) return jsonResponse(res, 404, { error: 'Voice message not found.' });
       const audioPath = voiceStore.getAudioPath(message.id);
       res.writeHead(200, { 'Content-Type': message.mimeType, 'Content-Length': message.size, 'Cache-Control': 'private, no-store' });
       fs.createReadStream(audioPath).pipe(res); return;
     }
     if (req.method === 'POST' && deliveredMatch) {
-      const delivered = voiceStore.markDelivered(deliveredMatch[1], product.getUser(token).id);
+      const delivered = voiceStore.markDelivered(deliveredMatch[1], user.id);
       if (!delivered) return jsonResponse(res, 404, { error: 'Voice message not found for this recipient.' });
       sendJson(socketForUser(delivered.senderId), { type: 'voice-status', message: delivered });
       return jsonResponse(res, 200, { message: delivered });
     }
     if (req.method === 'DELETE' && deleteMatch) {
-      if (!voiceStore.remove(deleteMatch[1], product.getUser(token).id)) return jsonResponse(res, 404, { error: 'Voice message not found.' });
+      if (!voiceStore.remove(deleteMatch[1], user.id)) return jsonResponse(res, 404, { error: 'Voice message not found.' });
       return jsonResponse(res, 200, { ok: true });
     }
     return jsonResponse(res, 404, { error: 'Not found' });
@@ -309,6 +417,11 @@ async function handleApi(req, res, pathname) {
 // ---------- Static file server ----------
 
 const httpServer = http.createServer(function (req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
+  if (secureCookieRequest(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   let urlPath;
   try {
     urlPath = decodeURIComponent(req.url.split('?')[0]);
@@ -402,7 +515,7 @@ const httpServer = http.createServer(function (req, res) {
 
 // ---------- WebSocket signaling ----------
 
-const wss = new WebSocket.Server({ server: httpServer, maxPayload: 320 * 1024 });
+const wss = websocketServer = new WebSocket.Server({ server: httpServer, maxPayload: 320 * 1024 });
 const rooms = new Map(); // roomId -> array of ws (max 2)
 
 function sendJson(ws, obj) {
@@ -511,15 +624,29 @@ function socketForUser(userId) { return productSockets.get(userId) || null; }
 
 function handleProductMessage(ws, msg) {
   if (msg.type === 'product-auth') {
-    if (ws.userId) { sendJson(ws, { type: 'product-error', message: 'This connection already has an identity.' }); ws.close(1008, 'Identity already set'); return; }
-    const user = product.getUser(msg.token);
-    if (!user) { sendJson(ws, { type: 'product-error', message: 'Device identity is not authorized.' }); ws.close(1008, 'Unauthorized'); return; }
-    ws.userId = user.id;
-    ws.deviceToken = msg.token;
-    if (msg.lobby) productSockets.set(user.id, ws);
-    sendJson(ws, { type: 'product-ready', user: product.publicUser(user), contacts: product.me(msg.token).contacts });
-    (user.contacts || []).forEach(contactId => sendJson(ws, { type: 'presence', userId: contactId, online: productSockets.has(contactId) }));
-    if (msg.lobby) sendPresence(user.id, true);
+    if (ws.userId || ws.productAuthPending) { sendJson(ws, { type: 'product-error', message: 'This connection already has an identity.' }); ws.close(1008, 'Identity already set'); return; }
+    ws.productAuthPending = true;
+    Promise.resolve(ws.accountSessionPromise).then(account => {
+      const user = account ? product.getUserById(product.ensureAccountUser(account.id, account.displayName).id) :
+        (allowGuestIdentities() ? product.getUser(msg.token) : null);
+      if (!user) { sendJson(ws, { type: 'product-error', message: 'Device identity is not authorized.' }); ws.close(1008, 'Unauthorized'); return; }
+      ws.userId = user.id;
+      ws.deviceToken = account ? null : msg.token;
+      if (msg.lobby) productSockets.set(user.id, ws);
+      const profile = account ? product.meByUserId(user.id) : product.me(msg.token);
+      sendJson(ws, { type: 'product-ready', user: product.publicUser(user), contacts: profile.contacts });
+      (user.contacts || []).forEach(contactId => sendJson(ws, { type: 'presence', userId: contactId, online: productSockets.has(contactId) }));
+      if (msg.lobby) sendPresence(user.id, true);
+      ws.productAuthPending = false;
+      const queued = ws.pendingProductMessages || [];
+      ws.pendingProductMessages = [];
+      queued.forEach(queuedMessage => handleProductMessage(ws, queuedMessage));
+    }).catch(error => {
+      ws.productAuthPending = false;
+      console.error('[websocket-auth] Session lookup failed: ' + error.message);
+      sendJson(ws, { type: 'product-error', message: 'Could not verify this connection.' });
+      ws.close(1011, 'Authentication unavailable');
+    });
     return;
   }
   if (!ws.userId) return;
@@ -587,9 +714,14 @@ function joinRoom(ws, requestedRoom) {
   if (peers.length === 2) sendJson(peers[0], { type: 'peer-joined' });
 }
 
-wss.on('connection', function (ws) {
+wss.on('connection', function (ws, req) {
   ws.room = null;
   ws.isAlive = true;
+  let sameOrigin = !req.headers.origin;
+  try { if (req.headers.origin && req.headers.host) sameOrigin = new URL(req.headers.origin).host.toLowerCase() === String(req.headers['x-forwarded-host'] || req.headers.host).toLowerCase(); } catch (_) {}
+  ws.accountSessionPromise = sameOrigin && accountAuth
+    ? accountAuth.sessionFromRequest(req).catch(error => { console.error('[websocket-auth] Session lookup failed: ' + error.message); return null; })
+    : Promise.resolve(null);
 
   ws.on('pong', function () { ws.isAlive = true; });
 
@@ -602,10 +734,19 @@ wss.on('connection', function (ws) {
     }
     if (!msg || typeof msg.type !== 'string') return;
 
+    if (ws.productAuthPending && msg.type !== 'product-auth') {
+      ws.pendingProductMessages = ws.pendingProductMessages || [];
+      if (ws.pendingProductMessages.length < 32) ws.pendingProductMessages.push(msg);
+      return;
+    }
+
     if (msg.type === 'product-auth' || msg.type === 'call-accept' || msg.type === 'call-reject' || msg.type === 'call-end' || msg.type === 'call-live') { handleProductMessage(ws, msg); return; }
     if (msg.type === 'join') {
       // Product calls require identity and an accepted call. Legacy research rooms remain available.
       if (msg.callId) { handleProductMessage(ws, msg); return; }
+      if (process.env.NODE_ENV === 'production' && process.env.AVCP_ALLOW_LEGACY_RESEARCH_ROOMS !== 'true' && !ws.userId) {
+        sendJson(ws, { type: 'error', message: 'Research rooms require an authenticated AVCP session.' }); return;
+      }
       joinRoom(ws, msg.room); return;
     }
 
@@ -651,3 +792,5 @@ wss.on('close', function () { clearInterval(heartbeat); });
 httpServer.listen(PORT, function () {
   console.log('Signaling + static server running at http://localhost:' + httpServer.address().port);
 });
+
+httpServer.on('close', function () { if (authPool) authPool.end().catch(() => undefined); });

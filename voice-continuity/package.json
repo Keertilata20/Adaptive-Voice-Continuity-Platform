@@ -8,13 +8,16 @@
     "start": "node server/server.js",
     "test": "npm run build:foundation && node --test",
     "dev:foundation": "vite --config vite.config.mts",
-    "build:foundation": "tsc --noEmit && vite build --config vite.config.mts"
+    "build:foundation": "tsc --noEmit && vite build --config vite.config.mts",
+    "db:migrate": "node server/migrate.js"
   },
   "dependencies": {
+    "nodemailer": "^10.6.1",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.6",
-    "ws": "7.5.9"
+    "ws": "^7.5.14"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

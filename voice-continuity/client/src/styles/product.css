@@ -6,6 +6,20 @@ body { min-width: 320px; }
 .connection-dot { width: 8px; height: 8px; border-radius: 50%; background: #a48b65; }
 .connection-dot.online { background: #3b795a; }
 .connection-dot.offline { background: var(--clay); }
+.account-entry { text-decoration: none; }
+.account-entry:hover { text-decoration: underline; }
+.account-page { width: min(100%, 760px); margin: 0 auto; }
+.account-card { width: min(100%, 480px); margin-top: 25px; padding: 24px; border: 1px solid var(--rule); background: var(--paper-light); }
+.account-card .form-label { display: block; margin: 14px 0 5px; }
+.account-card .clay-button { width: 100%; justify-content: space-between; margin-top: 18px; }
+.account-help { display: block; margin: 8px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.account-help a { color: var(--forest); }
+.account-error, .account-message { margin: 13px 0; padding: 10px 12px; border-left: 2px solid var(--clay); color: var(--ink); background: rgb(162 65 47 / 6%); font-size: 12px; overflow-wrap: anywhere; }
+.account-message { border-left-color: #477a58; background: rgb(71 122 88 / 7%); }
+.account-links { display: flex; justify-content: space-between; gap: 10px; margin-top: 15px; }
+.account-links button, .account-card .text-action { padding: 4px 0; border: 0; border-bottom: 1px solid var(--rule); background: transparent; color: var(--forest); font: 11px var(--interface); cursor: pointer; }
+.account-card .identity-line { margin-bottom: 20px; }
+.account-card > p { color: var(--muted); font-size: 12px; line-height: 1.55; }
 .side-rail { z-index: 3; }
 .screen { min-height: calc(100svh - 126px); }
 .screen-conversations .page-heading > div { flex: 1; min-width: 0; }
@@ -135,6 +149,7 @@ body { min-width: 320px; }
   .setting-row { min-height: 48px; gap: 8px; }
   .setting-row select { width: 44%; min-height: 34px; font-size: 9px; }
   .product-modal { padding: 21px; }
+  .account-card { margin-top: 16px; padding: 18px; }
   .mobile-nav { padding-right: calc(5px + env(safe-area-inset-right)); padding-left: calc(5px + env(safe-area-inset-left)); padding-bottom: calc(5px + env(safe-area-inset-bottom)); }
   .mobile-nav > .nav-items { display: grid; width: 100%; grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .mobile-nav .nav-link { min-width: 0; min-height: 56px; font-size: 8px; }

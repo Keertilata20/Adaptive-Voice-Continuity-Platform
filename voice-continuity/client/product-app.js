@@ -24,7 +24,7 @@
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { el.classList.remove('show'); }, 3600);
   }
   function request(path, method, body) {
-    return fetch(path, { method: method || 'GET', headers: Object.assign({ 'Authorization': 'Bearer ' + token }, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined })
+    return fetch(path, { method: method || 'GET', credentials: 'same-origin', headers: Object.assign({ 'Authorization': 'Bearer ' + token }, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined })
       .then(function (res) { return res.json().then(function (data) { if (!res.ok) throw new Error(data.error || 'Request failed.'); return data; }); });
   }
   function buildProductSnapshot() {
@@ -505,14 +505,25 @@
     }).catch(function (error) { $('recordMicrophoneSample').disabled = false; $('microphoneTestStatus').textContent = error.message; toast(error.message); });
   }
   function durationLabel(ms) { var sec = Math.floor(ms / 1000); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }
-  function initializeProfile() {
+  function initializeGuestProfile() {
     var savedName = localStorage.getItem(nameKey) || '';
     if (!savedName) { $('nameOverlay').classList.add('show'); $('displayNameInput').focus(); return; }
     request('/api/profile', 'POST', { token: token, displayName: savedName }).then(loadMe).catch(function (err) { toast(err.message); });
   }
+  function initializeProfile() {
+    fetch('/api/auth/session', { credentials: 'same-origin' }).then(function (response) { return response.ok ? response.json() : { user: null }; })
+      .then(function (data) {
+        if (!data.user) { initializeGuestProfile(); return; }
+        AVC.accountUser = data.user;
+        localStorage.setItem(nameKey, data.user.displayName);
+        request('/api/profile', 'POST', { displayName: data.user.displayName }).then(function (profile) {
+          localStorage.setItem(nameKey, profile.user.displayName); loadMe();
+        }).catch(function (error) { toast(error.message); });
+      }).catch(initializeGuestProfile);
+  }
   function loadMe() {
     return request('/api/me').then(function (data) {
-      $('identityLabel').textContent = data.user.displayName + ' · guest';
+      $('identityLabel').textContent = data.user.displayName + (AVC.accountUser ? ' · account' : ' · guest');
       AVC.productUserName = data.user.displayName;
       contacts = data.contacts || []; renderContacts(); renderSelected(); connectLobby();
       refreshCallHistory().catch(function () { callHistory = []; renderHistory(); publishProductState(false); });
