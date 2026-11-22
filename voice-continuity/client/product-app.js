@@ -299,7 +299,7 @@
     AVC.productPeerName = person.displayName;
     $('room').value = room; $('activeName').textContent = person.displayName; $('callAvatar').textContent = initials(person.displayName);
     $('activeStatus').textContent = reconnecting ? 'Reconnecting…' : 'Requesting microphone…'; $('callbar').classList.add('show'); $('callSummary').hidden = true; $('homeWelcome').hidden = true;
-    $('muteBtn').disabled = false; $('muteBtn').textContent = 'Mute'; $('productCallState').textContent = 'Connecting your live voice call…';
+    $('muteBtn').disabled = false; renderMuteControl(); $('productCallState').textContent = 'Connecting your live voice call…';
     $('callLocalMode').textContent = 'You → ' + person.displayName + ': ' + (reconnecting ? 'Reconnecting' : 'Connecting'); $('callPeerMode').textContent = person.displayName + ' → you: ' + (reconnecting ? 'Reconnecting' : 'Connecting');
     $('recordingLive').classList.remove('show');
     clearInterval(durationTimer);
@@ -599,7 +599,7 @@
   $('acceptBtn').addEventListener('click', function () { if (!incoming || !socket || socket.readyState !== WebSocket.OPEN) return toast('Reconnecting. Try answering again.'); socket.send(JSON.stringify({ type: 'call-accept', callId: incoming.call.id, continuityEnabled: $('incomingContinuityConsent').checked && deliveryReady })); $('acceptBtn').disabled = true; $('incomingTitle').textContent = 'Connecting…'; });
   $('rejectBtn').addEventListener('click', function () { if (incoming && socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'call-reject', callId: incoming.call.id, reason: 'rejected' })); $('incomingOverlay').classList.remove('show'); incoming = null; });
   $('hangupProductBtn').addEventListener('click', function () { endProductCall(active && $('activeStatus').textContent === 'Ringing…' ? 'cancelled' : 'ended', false); });
-  $('muteBtn').addEventListener('click', function () { var muted = $('muteBtn').dataset.muted !== 'true'; window.dispatchEvent(new CustomEvent('avc:mute-request', { detail: muted })); $('muteBtn').dataset.muted = muted ? 'true' : 'false'; $('muteBtn').textContent = muted ? 'Unmute' : 'Mute'; });
+  $('muteBtn').addEventListener('click', function () { setMutedState(!muted); });
   $('hangupBtn').addEventListener('click', function () { if (!suppressNextHangup && active) endProductCall('ended', false); suppressNextHangup = false; });
   window.addEventListener('avc:status', function (event) {
     if (!active) return; var text = event.detail;
@@ -746,8 +746,18 @@
     if (!active || active.id !== callId) return false;
     endProductCall(active.serverStatus === 'ringing' ? 'cancelled' : 'ended', false); return true;
   }
+  function renderMuteControl() {
+    var button = $('muteBtn');
+    if (!button) return;
+    button.dataset.muted = muted ? 'true' : 'false';
+    button.textContent = muted ? 'Unmute' : 'Mute';
+  }
   function setMutedState(value) {
-    muted = !!value; window.dispatchEvent(new CustomEvent('avc:mute-request', { detail: muted })); publishProductState(false); return true;
+    muted = !!value;
+    renderMuteControl();
+    window.dispatchEvent(new CustomEvent('avc:mute-request', { detail: muted }));
+    publishProductState(false);
+    return true;
   }
   function audioSnapshot() {
     var state = AVC.audioSettingsState ? AVC.audioSettingsState() : {};

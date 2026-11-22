@@ -1601,6 +1601,13 @@
       joinBtn.disabled = false;
       return;
     }
+    localStream.getAudioTracks().forEach(function (track) {
+      track.enabled = !microphoneMuted;
+      log('Applied pending microphone mute state to acquired track: ' + JSON.stringify({
+        muted: microphoneMuted, trackId: track.id, readyState: track.readyState,
+        enabled: track.enabled, at: Date.now()
+      }));
+    });
     window.dispatchEvent(new CustomEvent('avc:media-ready'));
     updateExperimentControls();
     localStream.getAudioTracks().forEach(function (track) { observeAudioTrack(track, 'getUserMedia'); });
