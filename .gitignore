@@ -6,3 +6,17 @@
 
 # Microsoft Word lock files
 ~$*.docx
+
+# Intermediate report exports; keep the approved Final report trackable
+/AVCP_Engineering_Project_I_Report_Final.docx
+/AVCP_Engineering_Project_I_Report_Updated.docx
+
+# Local presentation build previews, candidates and validation artifacts
+/.pptx_build/
+
+# Superseded presentation exports; keep the current academic final trackable
+/output/AVCP_10_Slide_Presentation.pptx
+/output/AVCP_10_Slide_Academic_Revision.pptx
+
+# Microsoft PowerPoint lock files
+~$*.pptx

@@ -1,10 +1,5 @@
 # Report screenshots
 
-Add the original screenshots here when ready. Suggested filenames:
+This folder contains the screenshots incorporated into the Engineering Project I report. The report uses redacted derivatives for the account email and network endpoint filter.
 
-- `fig-6-1-react-runtime.png`
-- `fig-6-2-foreground-call.png`
-- `fig-6-3-async-ui.png`
-- `fig-7-2-voice-chunk-delivery.png`
-
-After adding them, tell Codex to place them in the matching report figures. The report will distinguish interface screenshots from experimental or delivery evidence.
+The interface images document visible product screens; they do not replace the event exports as evidence of state transitions or delivery. The Clumsy image records selected settings with the shaper stopped, so it does not establish that impairment was active during the experiment.
