@@ -1,155 +1,283 @@
-# Adaptive Voice Continuity Platform
+# Adaptive Voice Continuity Platform (AVCP)
 
-A browser-to-phone voice communication prototype for weak, unstable, and intermittent networks. The goal is to keep one conversation usable by moving between live WebRTC audio and asynchronous voice messages when the live media path degrades, then returning to live audio when it recovers.
+AVCP is a two-party browser calling prototype for conversations over weak, unstable, or intermittent networks. It explores a simple continuity strategy: when a live WebRTC audio direction degrades, record short voice chunks and deliver them asynchronously; when the path recovers, return that direction to live audio.
 
-The project began with a real connectivity failure: after losing access to a phone, the low-bandwidth ways of reaching someone did not work reliably. This project explores whether a voice conversation can continue when a real-time call becomes unreliable but small data transfers still get through.
+The project began with a practical connectivity problem: after losing access to a phone, the available low-bandwidth ways to reach someone were unreliable. The project asks whether a voice conversation can remain useful when real-time media fails but small data transfers still work.
 
-## Project goal
+> **Research position:** switching between live and asynchronous voice is not claimed as novel. AVCP's contribution is a working platform with interchangeable transition policies, observable handoffs, and a repeatable evaluation path. Comparative results are descriptive and do not establish that one policy is superior.
 
-Build and demonstrate a working end-to-end system this semester, then evaluate how alternative transition policies behave under repeatable network conditions.
+## Project evolution
 
-The central research contribution is the implementation and comparison of pluggable transition policies in a working modern platform. The project does not claim to have invented switching between live and asynchronous voice; related ideas and prior work are discussed in the project synopsis.
-
-## Current status
-
-| Area | Status |
+| Stage | Outcome |
 | --- | --- |
-| Two-party WebRTC audio call | Implemented; tested between two browser windows and between a laptop and Android phone over a secure tunnel on the same Wi-Fi |
-| WebRTC network monitor | Implemented; samples `getStats()` once per second and emits `networkStats v1` |
-| Monitor verification tools | Implemented; shows raw RTCP measurements, freshness/cadence information, and a downloadable/copyable verification report |
-| Manual send-track check | Implemented as a development control using `replaceTrack(null)` and restoring the microphone track |
-| Decision engine and decision log | Implemented; selects a policy, keeps up to 60 prior samples, validates proposals, and records per-sample inputs, decisions, reasons, and policy parameters |
-| P1 threshold policy | Complete; threshold decisions use 3 consecutive degraded samples for ASYNC and 5 recovered samples for LIVE, with separate recovery thresholds |
-| P1 automatic live/async handoff | Complete; the real-measurement LIVE → ASYNC → LIVE media handoff was demonstrated under controlled WebRTC impairment on 2026-11-17 |
-| Mode controller and peer announcements | Implemented; applied mode is announced after successful local media-track changes; simulated policy proposals remain dry-run |
-| Manual async voice recording and transfer | User passed desktop–desktop and bidirectional desktop–Android scenarios, stable IDs/deduplication, delayed ACK/retries, and receiver disconnection. A 2026-11-16 run with DevTools loss/latency profiles delivered successfully, but whether those profiles impaired the WebSocket transfer path is unverified. |
-| Policy input simulator and decision log | Implemented and sequence-verified; replayable degrade/recover sequence produced the expected log-only transitions; downloadable JSON is tagged with real/simulated input source |
-| Probe data channel for recovery measurements | Implemented as a 5 Hz unordered, zero-retransmit WebRTC channel; passed desktop–desktop and desktop–Android pause/resume checks on the same Wi-Fi; P1 uses it while open |
-| P2 DAM-style adaptive policy | Implemented as a separate module; automated tests pass; its three paired real-measurement runs are included in the comparative report; adaptive-boundary and persistence stability still need broader evaluation |
-| P3 trend-based adaptive policy | Implemented and automated-tested; its three paired real-measurement runs are included in the comparative report; broader evaluation remains |
-| Automatic network-aware voice continuity | Implemented in the product call path behind per-call consent from both participants; real WebRTC measurements drive P1/P2/P3 and applied send mode is tracked separately |
-| Persistent voice queue and delivery status | IndexedDB sender/receiver queue, authenticated idempotent server acceptance, reconnect retry, and recipient-device delivery acknowledgement are implemented |
-| Unified conversation thread | Product interface shows voice notes and queued, sending, accepted, delivered, failed, and expired states alongside playback and retry/delete actions |
-| Controlled network degradation testing | WebRTC shaped observations exist; manual transfer under DevTools 10% loss and 200 ms profiles succeeded, but profile effect on the WebSocket transfer path is unverified; controlled transfer impairment testing remains pending |
-| Comparative policy evaluation | Nine paired P1/P2/P3 browser-run exports are documented with per-export timings; descriptive evidence only, with no statistical superiority claim |
-| Foreground product experience | Product home, persistent guest profile, expiring/revocable pairing codes, contacts/presence, call history, incoming/outgoing call flow, active-call mute and microphone selection are implemented around the existing WebRTC client; foreground one-to-one calls were verified on a laptop and Android phone on 2026-11-18 |
-| Product call coordination | Authenticated WebSocket presence and server-coordinated ringing/accept/reject/busy/cancel/missed/end lifecycle are implemented and verified on two physical devices; calls require both apps open |
-| Product service persistence | Guest identities, pair relationships, and invitations persist in a local JSON store; call state and presence remain in memory |
-| Registered account foundation | Email/password registration, email verification, reset, revocable HttpOnly sessions, and versioned PostgreSQL account schema are implemented; registered account identities are stable across devices on the same server. Pairing, call-history and voice metadata still use their legacy file stores. |
-| PWA shell | Install manifest, app icon, and cached foreground shell are added; offline calling is not supported |
+| Initial baseline | Two-party browser WebRTC call, Node HTTP/WebSocket signaling relay, STUN-based connectivity, and physical laptop/Android same-Wi-Fi calling. No network monitor or adaptation policy existed in this baseline. |
+| Measurement and policy research | Added the versioned `networkStats v1` monitor, directional low-rate data-channel probes, decision engine, P1/P2/P3 modules, simulator, diagnostics, and exportable decision logs. |
+| Asynchronous voice path | Added MediaRecorder chunking, durable browser queues, authenticated upload/retry, server persistence, recipient inbox polling, and explicit acceptance/delivery states. |
+| Foreground product | Added guest/account identity, pairing, contacts, presence, coordinated call lifecycle, call history, conversation voice timeline, microphone controls, and a React/TypeScript interface integrated with the legacy communications runtime. |
+| Account and data foundation | Added verified email/password accounts, revocable sessions, PostgreSQL migrations, PostgreSQL-backed product repositories when configured, and a legacy-data import path. |
 
-P1/P2/P3 apply real-source proposals to the local outgoing WebRTC audio track. In a consented product call, a successful ASYNC handoff starts microphone recording and durable chunking; a LIVE return waits for the current chunk to be stored locally before restoring the microphone. Simulated proposals remain dry-run, and manual research recording/transfer controls remain available. This is foreground prototype behavior and does not promise seamless audio.
+## Current status (22 November 2026)
 
-## Planned system
+- **Foreground calling:** laptop-to-Android two-way calling and coordinated call lifecycle have been verified on physical devices. Calls require both apps open and connected.
+- **Automatic voice continuity:** the controlled physical-device experiment EXP-01 on 22 November reports Android-side LIVE → ASYNC → LIVE handoffs, automatic voice chunks, and received notes on the desktop. Two exports corroborate P1 directional measurements, two applied handoffs on Android, recorder startup, 41 matching accepted/delivered chunks, and no switch on Windows. The operator reported playback, but there is no playback receipt. The detailed EXP-01 record is the evidence source for this run; an earlier same-date milestone note describes a separate session and has narrower exports. This remains a single controlled run, not a reliability or seamlessness claim.
+- **Policies:** P1, P2, and P3 are implemented as independent modules and can be selected with a query parameter. P1 has documented real-measurement handoffs; P2/P3 have browser-run evaluation evidence. A nine-run paired comparison is documented as descriptive evidence only.
+- **Storage:** PostgreSQL is optional. With `DATABASE_URL`, current product repositories store identities, pairings/invitations, completed call history, and voice metadata in PostgreSQL; voice bytes remain files. Without it, local JSON/file stores are used. Active calls and signaling presence are process-local in either configuration.
+- **Automated verification:** a Node test suite covers account/auth, product persistence and import, policies, continuity handoffs, call recovery, and the legacy bridge. The suite does not establish browser/device behavior. Run `npm test` to execute it.
 
-1. Verify automatic continuity between physical devices under controlled real-network degradation and recovery for P1/P2/P3.
-2. Improve TURN/ICE recovery and test on mobile data and varied networks.
-3. Review the nine-run descriptive comparison, retain its evidence caveats, and conduct broader repeats before making comparative performance claims.
-4. Move pairing, conversation, call-history and voice-message metadata to PostgreSQL and implement a peer-confirmed legacy guest-data claim flow before beta.
+See the [physical-device continuity report](voice-continuity/docs/physical-device-automatic-continuity-test-2026-11-22.md) for the evidence boundaries and [project documents](#project-records) for milestones and experiment records.
 
-The P1 end-to-end handoff milestone is complete. Real-browser P2/P3 handoff runs and a nine-run paired P1/P2/P3 comparison are documented. The comparison is descriptive; broader independent trials and stronger control evidence are still needed before making comparative performance or superiority claims.
+## System architecture
 
-## Repository layout
+```mermaid
+flowchart LR
+  subgraph A[Participant A · foreground browser]
+    UIA[React / TypeScript product UI]
+    BRIDGEA[Typed service adapter]
+    RTA[Persistent legacy runtime]
+    MONA[getStats monitor + probe]
+    ENGA[Decision engine + P1 / P2 / P3]
+    HANDA[Handoff controller]
+    QUEUEA[MediaRecorder + IndexedDB outbox]
+    UIA <--> BRIDGEA <--> RTA
+    RTA --> MONA --> ENGA --> HANDA
+    HANDA -->|LIVE: microphone track| WRTC[WebRTC peer connection]
+    HANDA -->|ASYNC: stop sender, record chunks| QUEUEA
+  end
+  subgraph NET[Transport paths]
+    SIG[HTTPS page + REST / WSS signaling]
+    MEDIA[Direct ICE / WebRTC audio + probe data channel]
+    REST[Authenticated HTTPS voice upload, inbox, receipt]
+  end
+  subgraph S[AVCP Node server]
+    API[HTTP API + WebSocket signaling]
+    CALLS[In-memory presence, rooms, active calls]
+    PROD[Product/auth repositories]
+    VOICE[Voice metadata + audio repository]
+    PG[(Optional PostgreSQL)]
+    FILES[(Local JSON / audio files)]
+  end
+  subgraph B[Participant B · foreground browser]
+    QUEUEB[IndexedDB inbox + playback]
+    WRTB[WebRTC peer connection]
+    UIB[Conversation timeline + call UI]
+  end
+  RTA <-->|SDP, ICE, call controls| SIG
+  WRTC <-->|RTP audio and low-rate probe| MEDIA
+  QUEUEA -->|upload / retry| REST --> API
+  API <--> CALLS
+  API <--> PROD
+  API <--> VOICE
+  PROD -. configured .-> PG
+  PROD -. local mode .-> FILES
+  VOICE -. configured metadata .-> PG
+  VOICE -. metadata/audio local mode .-> FILES
+  REST -->|fetch + delivery receipt| QUEUEB
+  WRTB <--> MEDIA
+  QUEUEB --> UIB
+  UIB <--> BRIDGEB[Typed service adapter]
+  BRIDGEB <--> RTB[Persistent legacy runtime]
+```
+
+The HTTPS tunnel or web host carries the application, signaling, and voice-message REST traffic. Live WebRTC media and the probe data channel use ICE-selected peer connectivity and do not pass through the HTTP tunnel. There is currently no TURN relay. Consequently the web/API path can work while a direct live media path cannot, and successful mode changes do not guarantee successful message delivery.
+
+### Call and continuity lifecycle
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Sender A browser
+  participant S as AVCP Node service
+  participant B as Peer B browser
+  participant P as Local policy + handoff
+  participant Q as IndexedDB outbox
+
+  A->>S: Authenticated call request / signaling
+  S-->>B: Ring; coordinate accept / reject / busy / cancel
+  A<->>B: WebRTC audio + 5 Hz unordered probe channel
+  loop Approximately once per second
+    A->>P: networkStats v1 for A → B direction
+    P->>P: Propose LIVE or ASYNC
+  end
+  alt Applied ASYNC transition
+    P->>A: replaceTrack(null) succeeds
+    A->>A: Record microphone into short WebM/Opus chunks
+    A->>Q: Persist each stable-ID chunk locally
+    Q->>S: Authenticated, idempotent upload with retry
+    S-->>Q: Accepted by server
+    B->>S: Poll inbox; fetch audio
+    S-->>B: Message metadata + audio bytes
+    B->>B: Save locally, then acknowledge delivery
+    B->>S: Delivered receipt
+  else Applied LIVE return
+    P->>A: Stop recorder; await final chunk persistence
+    P->>A: Restore microphone with replaceTrack(track)
+  end
+```
+
+Each participant evaluates and applies a mode for **its own outgoing direction**. The two directions can therefore differ. A policy proposal and an applied mode are separate states: the UI/logs should treat a transition as applied only after the local media-track operation succeeds. Simulated samples are dry-run and do not change the real call.
+
+## Measurement contract and policies
+
+The monitor samples `RTCPeerConnection.getStats()` approximately once per second and emits `networkStats v1`. Units are milliseconds and loss fractions in `[0,1]`; unavailable values are `null`. The contract carries connection state, outbound RTCP feedback, inbound informational measurements, ICE candidate-pair measurements, current send mode, and probe measurements. RTCP freshness is based on counter advancement, not just a report timestamp. The probe channel sends small unordered, zero-retransmit messages every 200 ms (5 Hz), providing directional loss and RTT observations even while audio is paused.
+
+| Policy | Method | Default behavior / evidence |
+| --- | --- | --- |
+| **P1 — threshold + persistence** (`p1-naive`) | Fixed degradation and recovery boundaries with separate persistence counts. Uses fresh RTCP before probe availability, then directional probe loss and RTT; stale probe echoes are unavailable. | Defaults: degrade at loss ≥ 5% or RTT ≥ 300 ms for 3 samples; recover below 2% loss and 200 ms RTT for 5 samples. This is the baseline policy, not an adaptive learner. |
+| **P2 — DAM-style adaptive hysteresis** (`p2-dam`) | Estimates healthy baselines with median/MAD; adapts bounded loss/RTT boundaries; enforces a recovery-to-degradation gap; and lengthens persistence for noisy conditions while shortening it for severe degradation. Stale-probe fallback uses round-trip timeout loss. | Base boundaries are 5%/300 ms to degrade and 2%/200 ms to recover. Baseline window: 12 samples, minimum 4; degradation margins: 3 percentage points / 100 ms or 3× MAD; recovery margins: 1 point / 30 ms or 2× MAD. Caps: degrade 20%/800 ms, recovery 8%/300 ms. Persistence: 3 degrade, 5 recover; noisy 5/8; severe 2 at ≥15% loss or ≥600 ms RTT. Full validation constraints are in source and the Phase 2a addendum. |
+| **P3 — robust trend-based** (`p3-trend`) | Smooths recent measurements, estimates time-aware RTT/loss/jitter slopes, combines deterioration/recovery evidence into scores, and confirms transitions over consecutive samples. Rejects stale samples and gaps; noisy trends require a higher score. | Defaults: 9-sample trend window, 6 minimum samples over at least 5 s, 3-sample smoothing, max 2.5 s sample age/gap; deterioration/recovery score threshold 1 with 2/3 confirmation samples; noisy multiplier 1.5. See source for slope/noise scales and validation constraints. Three paired real-measurement runs are documented; broader evaluation remains necessary. |
+
+Policy selection: `?policy=p1-naive`, `?policy=p2-dam`, or `?policy=p3-trend` (P1 default). P2/P3 can also be configured from the developer console through their policy `configure(...)` APIs. Keep measurement definitions in the monitor and decision logic inside policy modules; do not infer usable live-audio bandwidth from the small probe packets.
+
+## Product behavior and data flow
+
+### Pairing, calls, and UI
+
+- The foreground product provides guest identity compatibility, registered accounts, invitations/pairing, contacts and presence, one-to-one call coordination, call history, microphone selection/mute, and a unified voice-message timeline.
+- Both participants must explicitly enable automatic continuity for a call before it is established. Both applications must stay open in the foreground for calling, recording, delivery polling, and recovery behavior.
+- The React/TypeScript interface talks through a typed service adapter to a persistent legacy runtime frame. That runtime remains the owner of `RTCPeerConnection`, streams/tracks, WebSocket signaling, recorder, handoff and delivery services. UI state remains serializable; browser media/service objects stay outside React state.
+- Registered account credentials/sessions are distinct from legacy guest identities. There is no automatic guest-to-account claim endpoint; a safe peer-confirmed migration is still needed.
+
+### Voice message states and retention
+
+1. Recorder chunks receive stable IDs and are written to the sender's IndexedDB outbox before upload.
+2. Upload is authenticated and scoped to the paired conversation; the server enforces a 192 KiB maximum per chunk and idempotency by message ID/content digest.
+3. **Accepted** means stored by the server. Transient failures retry with bounded backoff; the sender can retry manually.
+4. The recipient retrieves messages, stores them locally, and acknowledges. **Delivered** means saved on the recipient device and acknowledged; it does not mean heard.
+5. Server voice data expires after seven days. Expiration cleanup is lazy. Local browser data can be evicted, and an unfinalized recorder buffer can be lost if the process ends abruptly.
+
+MediaRecorder is stopped/restarted around chunk boundaries and transitions. There may be gaps; AVCP does not claim seamless audio. Server acceptance, recipient delivery, and local playback are separate events.
+
+### Persistence modes
+
+| Data | With `DATABASE_URL` | Without `DATABASE_URL` |
+| --- | --- | --- |
+| Registered accounts, password hashes, verification/reset tokens, sessions | PostgreSQL | Account endpoints unavailable; PostgreSQL required |
+| Product identities, pairings/invitations, completed call history | PostgreSQL repositories | Local JSON repository (`server/data.json`) |
+| Voice message metadata | PostgreSQL repository | Local metadata index |
+| Voice audio bytes | Files under `AVCP_VOICE_DIR` | Files under `server/voice-messages/` by default |
+| Active calls, WebSocket presence, signaling rooms | In process memory | In process memory |
+| Sender outbox / recipient cache | Browser IndexedDB | Browser IndexedDB |
+
+The server is single-instance: active call state and sockets are not shared across processes. Do not switch from PostgreSQL back to stale JSON after PostgreSQL writes have begun. Follow the [product-data migration guide](voice-continuity/docs/product-data-postgres.md) for preflight, backup, import and cutover rules.
+
+## Security and operational policies
+
+- Account passwords are validated at 12–128 characters and hashed with Node `scrypt`. Random verification, reset, and session tokens are stored as SHA-256 hashes in PostgreSQL; verification/reset tokens expire, and sessions are revocable with a 30-day lifetime.
+- Authenticated browser sessions use opaque `HttpOnly`, `SameSite=Strict` cookies; production cookies are `Secure`. The legacy call runtime does not receive account passwords or session tokens.
+- Product REST routes and voice operations enforce authenticated identity and conversation/participant authorization. Voice upload size is capped at 192 KiB per chunk; stable message IDs and content digests prevent conflicting duplicate writes.
+- Email verification and password reset require configured SMTP. Production should use HTTPS and validated PostgreSQL TLS. Guest identities default to disabled in production unless explicitly enabled.
+- Optional `AVCP_ALLOW_LEGACY_RESEARCH_ROOMS=true` exposes unauthenticated legacy research rooms in production; leave unset unless that exception is intentionally required. Local research/guest behavior is configurable.
+- Voice audio is stored as local files, not encrypted-at-rest or replicated by this prototype. Seven-day expiry is not a backup or retention guarantee. Secure and back up the host storage as sensitive data.
+- A public development tunnel exposes the app origin. Use HTTPS, keep the tunnel URL private, use trusted devices, and stop the tunnel when finished. A changing Quick Tunnel hostname changes the browser origin and can make local guest credentials/IndexedDB unavailable under the new origin.
+- The media topology is peer-to-peer when direct ICE connectivity succeeds. No TURN service, production deployment, multi-instance coordination, background calling, push notifications, or native mobile call integration is implemented.
+
+## Repository map
 
 ```text
 Adaptive-Voice-Continuity-Platform/
-  README.md
-  voice-continuity/
-    client/
-      index.html       Prototype UI and development verification controls
-      app.js           WebRTC call, monitor, and log-only policy wiring
-      monitor.js       Measurement-only network monitor; networkStats v1
-      probe.js         Bidirectional low-rate data-channel measurements
-      engine.js        Policy selection, history, and decision validation
-      modes.js         Log-only mode state and peer announcements
-      async-recorder.js Manual MediaRecorder chunking for local playback/download
-      voice-store.js    IndexedDB persistence for automatic conversation voice
-      voice-delivery.js Persistent, retrying authenticated voice-message delivery
-      transfer-log.js  Metadata-only transfer diagnostics export and phase markers
-      simulator.js     Real/simulated policy input and replayable profiles
-      decision-log.js  Downloadable session and policy-transition JSON
-      policies/
-        p1-naive.js     Threshold policy with persistence and hysteresis
-        p2-dam.js       DAM-style adaptive hysteresis policy
-        p3-trend.js     Robust trend-based adaptive policy
-    server/
-      server.js        Static HTTP server, signaling relay, and transient voice-chunk relay
-      product.js       Guest identity, pairing, and invitation persistence
-      voice-store.js   Idempotent file-backed voice-message store
-    docs/
-      phase1-handoff.txt
-      phase2a-design.txt
-      phase2a-addendum.txt
-      foreground-calling-milestone-2026-11-18.md
+├── README.md
+└── voice-continuity/
+    ├── package.json                 Node scripts and dependencies
+    ├── vite.config.mts               React/Vite foundation build and dev proxies
+    ├── client/
+    │   ├── src/                      React + TypeScript product UI and typed bridge
+    │   ├── app.js                    Legacy WebRTC/research runtime entry
+    │   ├── monitor.js                getStats sampling; networkStats v1
+    │   ├── probe.js                  Low-rate directional WebRTC data-channel probes
+    │   ├── engine.js                 Policy selection/history/decision validation
+    │   ├── policies/                 P1, P2, P3 implementations
+    │   ├── handoff.js                Applied LIVE/ASYNC media transitions
+    │   ├── async-recorder.js         Recorder chunking
+    │   ├── voice-store.js             IndexedDB outbox/inbox persistence
+    │   ├── voice-delivery.js          Authenticated upload, retry, fetch, receipt
+    │   ├── decision-log.js            Research decision export
+    │   └── simulator.js               Replayable simulated policy inputs (dry-run)
+    ├── server/
+    │   ├── server.js                  HTTP/API + WebSocket signaling/call lifecycle
+    │   ├── account-auth.js            Registration, verification, sessions, reset
+    │   ├── product.js                 JSON product repository
+    │   ├── postgres-product.js        PostgreSQL product repository
+    │   ├── voice-store.js              File-backed voice metadata/audio repository
+    │   ├── postgres-voice-store.js     PostgreSQL metadata + file audio repository
+    │   └── migrations/                 Versioned account and product schemas
+    ├── test/                           Node automated test suite
+    └── docs/                            Milestones, architecture, policy and test records
 ```
 
-`phase1-handoff.txt` records the original baseline and device test notes. The Phase 2 design notes describe decisions and planned work; where the addendum differs from the design note, the addendum takes precedence. This README summarizes the current code state and is intended to be kept current as implementation progresses.
+## Run locally
 
-## Run the current prototype
-
-From the `voice-continuity` directory:
+Requirements: a current Node.js runtime, npm, and a modern browser with microphone access. From the application directory:
 
 ```powershell
+cd voice-continuity
 npm install
 npm start
 ```
 
-Registered accounts require PostgreSQL and SMTP configuration. See [`voice-continuity/docs/account-auth-postgres.md`](voice-continuity/docs/account-auth-postgres.md) for local PostgreSQL/Mailpit setup, migration commands, and security boundaries. Local guest mode remains available; production disables guest identities by default.
+Open `http://localhost:3000` in two browsers, grant microphone permission, create or sign into profiles, pair the participants, and place a call. Use headphones to avoid feedback. The recipient must have AVCP open and connected to receive a call.
 
-Open `http://localhost:3000` in two browsers. Create a display name on each device, create an invitation on one, and enter its code on the other. Select the paired person and call; the recipient must have AVCP open to receive the incoming call. Use headphones to reduce feedback. The monitor starts after the WebRTC connection reaches `connected`.
-
-The product interface is foreground-only. The research and verification controls remain in the page's “Research and diagnostics” section. To run the legacy room-based research path, open that section and use its room controls. Product pairing data is stored in `voice-continuity/server/data.json` and is excluded from git.
-
-To test from a phone, serve the page over HTTPS. One documented option is a Cloudflare quick tunnel:
+For Android/device testing, expose the local server over a secure HTTPS development tunnel, for example:
 
 ```powershell
 cloudflared tunnel --url http://localhost:3000
 ```
 
-Open the printed HTTPS URL on the phone and join the same room. The tunnel carries the web page and signaling; WebRTC audio travels directly between peers. The current setup has STUN but no TURN relay, so some NATs or networks may prevent the live media path from connecting.
+Open the printed HTTPS origin on the device. The tunnel carries page/API/signaling traffic; WebRTC audio and probes attempt a direct ICE path. Without TURN, some networks/NATs will not connect. For continuity testing, keep both apps foregrounded, choose a policy, and enable continuity on both call screens. Use actual network impairment for network-driven evidence; the simulator only checks policy behavior.
 
-For product continuity, both participants must check **Enable automatic voice continuity for this call** before the call is established. The call uses the selected policy (`?policy=p1-naive`, `?policy=p2-dam`, or `?policy=p3-trend`). Induce real network impairment on one device and watch the call’s per-direction mode and recording indicator. When the receiver comes back online, queued messages transfer in the foreground. Do not use the simulator as evidence of actual network-driven continuity.
+### PostgreSQL and email (optional for account/product persistence)
 
-Run automated checks from `voice-continuity` with `npm test` (31 tests). The HTTP/WebSocket integration test needs loopback access. These tests do not verify browser microphone permission, physical-device WebRTC behavior, or a real two-device continuity transition.
+The account endpoints require PostgreSQL and SMTP for verification/reset email. Set `DATABASE_URL`, `APP_BASE_URL`, SMTP settings, and any desired `AVCP_*` settings in the server environment, then run:
 
-Select a policy with the `policy` query parameter, for example `?policy=p2-dam` or `?policy=p3-trend`; P1 remains the default. P2 and P3 parameters are configurable through `AVC.policies['p2-dam'].configure({...})` and `AVC.policies['p3-trend'].configure({...})` in the page's developer console. Simulated samples remain dry-run and are tagged as such in the downloadable decision log.
+```powershell
+npm run db:migrate
+npm start
+```
 
-## Current limitations
+See [account and PostgreSQL setup](voice-continuity/docs/account-auth-postgres.md) for local PostgreSQL/Mailpit examples, environment variables, and security boundaries. To import legacy product JSON/files into PostgreSQL, use the guarded procedure in [product-data-postgres.md](voice-continuity/docs/product-data-postgres.md).
 
-- The live media path has been verified on the same Wi-Fi, not across mobile data or a broad range of networks.
-- The automatic continuity feature has automated test coverage but has not yet been verified end to end on two physical devices. Chunking restarts MediaRecorder and creates recording boundaries/gaps; audio is not seamless.
-- Recording and delivery require a foreground open app. Background calls, push notifications, TURN, ICE restart, and production deployment are not implemented. Browser background throttling and IndexedDB eviction can affect recovery and pending data.
-- Voice message audio and metadata are stored in local server files for up to seven days (lazy retention cleanup); this prototype does not provide production-grade encryption-at-rest or multi-server durability.
-- Registered accounts now have email verification and password reset, but email delivery and recovery operations still require production configuration and testing. Legacy guest identity remains in browser local storage and the server JSON file; clearing browser data loses that guest credential.
-- Incoming calls require the recipient's app to be open and connected. Mobile background calling, push notifications, and native calling behavior are not implemented.
-- Call history is local to the browser. Pairing and voice messages persist in local files; live call state and presence are in memory.
-- Probe messages are intentionally small. They help detect delay, packet loss, and outages but do not prove that the path can carry usable live audio bandwidth.
-- The server keeps rooms in memory and is intended for a two-peer prototype, not production use.
-- Browser/device coverage is limited; the latest phone probe check used Chrome on Android. Keep both clients visible during monitor experiments because background tabs and phone screen locking can throttle activity.
-- Simulated or injected degradation can help validate policy logic, but it is not evidence of performance under real network shaping. The evaluation method still needs to be verified and documented.
+### Build and automated checks
 
-## Development notes
+```powershell
+npm run build:foundation
+npm test
+```
 
-- App code is in `voice-continuity/`; start the server from that directory.
-- The app uses plain browser scripts and Node.js with the `ws` WebSocket package; there is no bundler.
-- `networkStats v1` is the current measurement contract. Any incompatible shape change should be versioned rather than silently changing existing fields.
-- Keep measurement code separate from policy decisions so policies can be swapped without rewriting the calling or delivery paths.
-- Keep simulated runs clearly identified and separate from real-network measurements.
+The test command builds the React/TypeScript foundation before running Node tests. Automated tests do not verify microphone permissions, browser throttling, physical-device WebRTC, real network impairment, or end-to-end continuity on every device.
 
-## Project documents
+## Evaluation and evidence
 
-- [Foreground calling milestone report — 2026-11-18](voice-continuity/docs/foreground-calling-milestone-2026-11-18.md) — laptop and Android real-device verification and remaining product work.
-- [Automatic voice continuity milestone — 2026-11-18](voice-continuity/docs/automatic-voice-continuity-milestone-2026-11-18.md) — architecture, run and device-test procedure, automated verification, and current limitations.
+- Preserve per-sample measurements, source (`real` or `simulated`), policy parameters, decision reasons, proposed modes, and applied handoff events in exports.
+- Keep simulator/dry-run evidence separate from real network measurements.
+- Apply impairment to the WebRTC path when evaluating media policy; browser HTTP throttling alone may not shape WebRTC UDP traffic. Confirm the impairment is visible in the recorded measurements.
+- Compare policies with repeatable paired runs and report setup, browser/device/network, timings, anomalies, and failures. The current nine-run P1/P2/P3 comparison is descriptive; broader independent repeats and stronger control evidence are required before comparative claims.
+- Probe packets are intentionally tiny. RTT/loss from the probe indicate path behavior, not available speech bandwidth or intelligibility.
+- A successful `replaceTrack` handoff demonstrates a local media-track transition, not continuous conversation, recipient receipt, or production reliability.
 
-- [Phase 1 handoff](voice-continuity/docs/phase1-handoff.txt) — baseline implementation, test record, run instructions, and known constraints.
-- [Phase 2a design](voice-continuity/docs/phase2a-design.txt) — architecture and early design decisions.
-- [Phase 2a addendum](voice-continuity/docs/phase2a-addendum.txt) — later decisions and corrections that take precedence where notes differ.
-- [Controlled P1/P2/P3 comparison report — 17–18 November 2026](voice-continuity/docs/phase2a-policy-comparison-2026-11-17.txt) — nine paired runs, per-export decision and handoff timings, anomalies, method, and evidence limits.
-- The Phase 2a addendum now documents P2's DAM-style adaptive hysteresis, its implementation parameters, automated test coverage, and real-browser validation procedure.
-- [Phase 2a verification record — 2026-11-13](voice-continuity/docs/phase2a-verification-2026-11-13.txt) — desktop and phone probe pause/resume observations plus the replayable P1 simulator result.
-- [Controlled degradation test plan](voice-continuity/docs/phase2a-controlled-degradation-plan.txt) — repeatable Chrome DevTools packet-loss and delay profiles for one shaped desktop peer.
-- [Phase 2a shaped test and hysteresis record — 2026-11-14](voice-continuity/docs/phase2a-shaped-test-2026-11-14.txt) — phone–desktop impairment observations and revised P1 persistence/recovery policy.
-- The Phase 2a shaped test record also documents the controlled P1 LIVE → ASYNC → LIVE experiment and the separate Room 1 manual VERIFY restoration.
-- [Phase 2b local recorder milestone — 2026-11-15](voice-continuity/docs/phase2b-local-recorder-2026-11-15.txt) — local recording scope and cross-device / long-session verification results.
-- [Phase 2b transfer prototype — 2026-11-15, reliability refinement and manual test report — 2026-11-16](voice-continuity/docs/phase2b-transfer-2026-11-15.txt) — stable chunk identity, deduplication, delivery status semantics, and user-reported verification outcomes.
-- The 2026-11-15 simulator and mode-announcement observations are appended to the Phase 2a shaped test record.
+## Known limitations and next work
+
+- TURN, robust ICE restart, mobile-data coverage, browser/device breadth, and production deployment/operations remain future work.
+- Foreground app presence is required. Background calling, push notifications, and native mobile call behavior are not implemented; mobile/browser throttling can distort monitoring and delay delivery.
+- Chunk boundaries can introduce recording gaps; IndexedDB may be evicted, and abrupt termination may lose an unfinalized buffer.
+- Audio bytes remain filesystem-backed even when PostgreSQL is enabled. The server is single-instance and not production-grade encrypted, replicated storage.
+- Registered accounts are implemented, but account/pairing data migration and safe peer-confirmed legacy guest-data claim remain operational/product work. SMTP and production recovery paths need deployment testing.
+- The 22 November EXP-01 is one physical-device run. Exports corroborate handoffs and 41 chunk delivery acknowledgements, but no playback receipt exists, impairment controls were not independently captured, and there is no repeatability evidence. Add playback/impairment telemetry and repeat across controlled networks and devices.
+- Evaluate P2/P3 adaptive boundary and persistence stability more broadly before making performance or superiority claims.
+
+## Project records
+
+- [Physical-device automatic continuity test — 22 Nov 2026](voice-continuity/docs/physical-device-automatic-continuity-test-2026-11-22.md)
+- [EXP-01 controlled directional packet-loss report — 22 Nov 2026](voice-continuity/docs/experiments/AVCP-EXP-01-controlled-directional-packet-loss.md) — detailed analysis of two exports from the controlled Android-to-Windows run; supersedes the earlier note's limited interpretation for that run.
+- [Automatic voice continuity milestone — 18 Nov 2026](voice-continuity/docs/automatic-voice-continuity-milestone-2026-11-18.md)
+- [Foreground calling milestone — 18 Nov 2026](voice-continuity/docs/foreground-calling-milestone-2026-11-18.md)
+- [Controlled P1/P2/P3 comparison — 17–18 Nov 2026](voice-continuity/docs/phase2a-policy-comparison-2026-11-17.txt)
+- [Account authentication and PostgreSQL foundation](voice-continuity/docs/account-auth-postgres.md)
+- [Product data in PostgreSQL: import/cutover](voice-continuity/docs/product-data-postgres.md)
+- [Frontend foundation and runtime boundary](voice-continuity/docs/frontend-foundation.md)
+- [Phase 1 baseline handoff](voice-continuity/docs/phase1-handoff.txt)
+- [Phase 2a architecture/design](voice-continuity/docs/phase2a-design.txt) and [addendum](voice-continuity/docs/phase2a-addendum.txt)
+- [Phase 2a verification](voice-continuity/docs/phase2a-verification-2026-11-13.txt), [controlled degradation plan](voice-continuity/docs/phase2a-controlled-degradation-plan.txt), and [shaped-test record](voice-continuity/docs/phase2a-shaped-test-2026-11-14.txt)
+- [Phase 2b recorder milestone](voice-continuity/docs/phase2b-local-recorder-2026-11-15.txt) and [transfer prototype/report](voice-continuity/docs/phase2b-transfer-2026-11-15.txt)
+
+---
+
+This README describes the current implementation and its evidence as of 22 November 2026. Design notes and milestone reports retain their historical status and should be read in date order where implementation evolved.
