@@ -1,0 +1,8 @@
+# Local document build and review artifacts
+/.report_work/
+
+# Obsolete intermediate report draft
+/AVCP_Engineering_Project_I_Report.docx
+
+# Microsoft Word lock files
+~$*.docx
