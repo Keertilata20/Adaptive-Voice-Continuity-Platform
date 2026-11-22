@@ -1,5 +1,13 @@
 # Adaptive Voice Continuity Platform (AVCP)
 
+![Node.js](https://img.shields.io/badge/Node.js-Backend-339933?logo=nodedotjs&logoColor=white)
+![React](https://img.shields.io/badge/React-Product%20UI-61DAFB?logo=react&logoColor=20232A)
+![TypeScript](https://img.shields.io/badge/TypeScript-Frontend%20contracts-3178C6?logo=typescript&logoColor=white)
+![WebRTC](https://img.shields.io/badge/WebRTC-Live%20media-EA4335)
+![Policies](https://img.shields.io/badge/Policies-P1%20%7C%20P2%20%7C%20P3-7C3AED)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Optional%20persistence-4169E1?logo=postgresql&logoColor=white)
+![Project stage](https://img.shields.io/badge/Stage-Research%20prototype-F97316)
+
 AVCP is a two-party browser calling prototype for conversations over weak, unstable, or intermittent networks. It explores a simple continuity strategy: when a live WebRTC audio direction degrades, record short voice chunks and deliver them asynchronously; when the path recovers, return that direction to live audio.
 
 The project began with a practical connectivity problem: after losing access to a phone, the available low-bandwidth ways to reach someone were unreliable. The project asks whether a voice conversation can remain useful when real-time media fails but small data transfers still work.
