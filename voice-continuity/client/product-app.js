@@ -212,7 +212,7 @@
       toast('Restored the incoming call invitation.');
       return;
     }
-    active = { id: call.id, room: call.room, conversationId: call.conversationId,
+    active = { id: call.id, room: call.room, conversationId: call.conversationId, role: call.role || 'unknown',
       startedAt: call.startedAt || null, serverStatus: call.status,
       serverClockOffset: Number.isFinite(call.serverNow) ? call.serverNow - Date.now() : 0,
       localContinuity: call.role === 'caller' ? call.callerContinuity === true : call.recipientContinuity === true,
@@ -238,7 +238,10 @@
     if (socket && socket.readyState < WebSocket.CLOSING) { socket.onclose = null; socket.close(); }
     var scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
     socket = new WebSocket(scheme + location.host + (AVC.webSocketPath || ''));
-    socket.onopen = function () { socket.send(JSON.stringify({ type: 'product-auth', token: token, lobby: true })); };
+    socket.onopen = function () {
+      if (AVC.recordCallLifecycleDiagnostic) AVC.recordCallLifecycleDiagnostic('product-lobby-websocket-open', {});
+      socket.send(JSON.stringify({ type: 'product-auth', token: token, lobby: true }));
+    };
     socket.onmessage = function (event) {
       var msg; try { msg = JSON.parse(event.data); } catch (_) { return; }
       if (msg.type === 'product-ready') { contacts = msg.contacts || contacts; renderContacts(); setOnline(true); refreshCallHistory().catch(function () {}); }
@@ -263,10 +266,13 @@
           publishProductState(false);
         }
       } else if (msg.type === 'call-ended') {
+        if (AVC.recordCallLifecycleDiagnostic) AVC.recordCallLifecycleDiagnostic('server-call-ended', { reason: msg.reason || 'ended' });
         refreshCallHistory().catch(function (error) { toast('Call history could not refresh: ' + error.message); });
         if (incoming && incoming.call.id === msg.callId) { $('incomingOverlay').classList.remove('show'); incoming = null; }
         if (active && active.id === msg.callId) endProductCall(msg.reason || 'ended', true);
       } else if (msg.type === 'call-live-state' && active && active.id === msg.callId) {
+        if (AVC.recordCallLifecycleDiagnostic) AVC.recordCallLifecycleDiagnostic('server-call-state', { status: msg.status,
+          startedAt: msg.startedAt || null });
         active.serverStatus = msg.status;
         active.startedAt = msg.startedAt || active.startedAt;
         if (Number.isFinite(msg.serverNow)) active.serverClockOffset = msg.serverNow - Date.now();
@@ -274,6 +280,8 @@
         refreshAudioSettings();
         publishProductState(false);
       } else if (msg.type === 'call-reconnecting' && active && active.id === msg.callId) {
+        if (AVC.recordCallLifecycleDiagnostic) AVC.recordCallLifecycleDiagnostic('server-call-reconnecting', {
+          reconnectUntil: msg.reconnectUntil || null, startedAt: msg.startedAt || null });
         active.serverStatus = 'reconnecting'; active.mediaConnected = false;
         if (Number.isFinite(msg.serverNow)) active.serverClockOffset = msg.serverNow - Date.now();
         updateCallStatus();
@@ -283,7 +291,12 @@
         if (delivery) delivery.sync();
       }
     };
-    socket.onclose = function () { setOnline(false); reconnectTimer = setTimeout(connectLobby, 1800); };
+    socket.onclose = function (event) {
+      if (AVC.recordCallLifecycleDiagnostic) AVC.recordCallLifecycleDiagnostic('product-lobby-websocket-closed', {
+        closeCode: event && event.code || null, closeReason: event && event.reason || '',
+        wasClean: !!(event && event.wasClean) });
+      setOnline(false); reconnectTimer = setTimeout(connectLobby, 1800);
+    };
     socket.onerror = function () { setOnline(false); };
   }
   function beginMedia(id, room, person, conversationId, continuityEnabled, startedAt, reconnecting, serverStatus) {
@@ -293,7 +306,7 @@
       startedAt: startedAt || current.startedAt || null,
       serverStatus: serverStatus || (reconnecting ? 'reconnecting' : 'connecting'), mediaConnected: false,
       localContinuity: current.localContinuity === true || !!continuityEnabled, continuityEnabled: !!continuityEnabled });
-    AVC.productCall = { id: id, room: room, conversationId: conversationId, startedAt: active.startedAt,
+    AVC.productCall = { id: id, room: room, conversationId: conversationId, role: active.role || 'unknown', startedAt: active.startedAt,
       continuityEnabled: !!continuityEnabled, continuityReady: deliveryReady };
     AVC.continuityEnabled = !!continuityEnabled;
     AVC.productPeerName = person.displayName;
@@ -329,7 +342,7 @@
     $('callBtn').disabled = true; $('callStatusText').textContent = 'Calling ' + selected.displayName + '…';
     var consent = (typeof requestedContinuity === 'boolean' ? requestedContinuity : $('continuityConsent').checked) && deliveryReady;
     request('/api/calls', 'POST', { contactId: selected.id, continuityEnabled: consent }).then(function (data) {
-      active = { id: data.call.id, room: data.call.room, conversationId: data.call.conversationId,
+      active = { id: data.call.id, room: data.call.room, conversationId: data.call.conversationId, role: data.call.role || 'caller',
         serverStatus: 'ringing', startedAt: null, mediaConnected: false,
         localContinuity: consent, continuityEnabled: false, person: Object.assign({}, data.call.contact, { conversationId: data.call.conversationId }) };
       $('activeName').textContent = selected.displayName; $('callAvatar').textContent = initials(selected.displayName); $('activeStatus').textContent = 'Ringing…'; $('callbar').classList.add('show'); $('callSummary').hidden = true; $('homeWelcome').hidden = true;

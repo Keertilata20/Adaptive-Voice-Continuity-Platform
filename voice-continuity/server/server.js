@@ -38,6 +38,28 @@ let websocketServer = null;
 const voiceDirectory = process.env.AVCP_VOICE_DIR || path.join(__dirname, 'voice-messages');
 const voiceStore = authPool ? createPostgresVoiceStore(authPool, voiceDirectory) : createVoiceStore(path.join(voiceDirectory, 'index.json'), voiceDirectory);
 
+function callParticipantRole(call, userId) {
+  if (!call || !userId) return 'unknown';
+  return userId === call.callerId ? 'caller' : userId === call.recipientId ? 'recipient' : 'unknown';
+}
+
+function safeCloseReason(reason) {
+  const value = Buffer.isBuffer(reason) ? reason.toString('utf8') : String(reason || '');
+  return value.replace(/[\r\n\t\x00-\x1f\x7f]/g, ' ')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .replace(/\b(?:bearer\s+)?[A-Za-z0-9_-]{40,}\b/gi, '[redacted-token]')
+    .slice(0, 96);
+}
+
+function safeCallEndReason(reason) {
+  return ['missed', 'rejected', 'busy', 'cancelled', 'connection-failed', 'reconnect-timeout', 'ended'].includes(reason)
+    ? reason : 'other';
+}
+
+function logCallLifecycle(event, details) {
+  console.log('[call-lifecycle] ' + JSON.stringify(Object.assign({ event, at: Date.now() }, details || {})));
+}
+
 function isRecoverableCall(call) {
   return !!call && ['ringing', 'connecting', 'active', 'reconnecting'].includes(call.status);
 }
@@ -96,16 +118,20 @@ function scheduleCallHistoryRetry(record, attempt) {
   timer.unref(); callHistoryRetryTimers.set(record.id, timer);
 }
 
-async function endCall(call, reason) {
+async function endCall(call, reason, actorRole) {
   if (!call || !isRecoverableCall(call)) return false;
+  const finalReason = reason || 'ended';
   clearCallTimers(call);
-  const terminalStatus = ['missed', 'rejected', 'busy', 'cancelled'].includes(reason) ? reason : 'ended';
+  const terminalStatus = ['missed', 'rejected', 'busy', 'cancelled'].includes(finalReason) ? finalReason : 'ended';
   call.status = terminalStatus;
   call.endedAt = Date.now();
-  const outcome = reason === 'missed' ? 'missed' : reason === 'rejected' ? 'declined' :
-    reason === 'busy' ? 'busy' : reason === 'cancelled' ? 'cancelled' :
-      reason === 'connection-failed' || reason === 'reconnect-timeout' ? 'failed' :
+  const outcome = finalReason === 'missed' ? 'missed' : finalReason === 'rejected' ? 'declined' :
+    finalReason === 'busy' ? 'busy' : finalReason === 'cancelled' ? 'cancelled' :
+      finalReason === 'connection-failed' || finalReason === 'reconnect-timeout' ? 'failed' :
         call.startedAt ? 'completed' : 'cancelled';
+  logCallLifecycle('call-ended', { callId: call.id, outcome, reason: safeCallEndReason(finalReason),
+    initiatedBy: actorRole || 'system', startedAt: call.startedAt || null, endedAt: call.endedAt,
+    durationMs: call.startedAt ? call.endedAt - call.startedAt : null });
   const historyRecord = { id: call.id, conversationId: call.conversationId,
     callerId: call.callerId, recipientId: call.recipientId, outcome,
     createdAt: call.createdAt, startedAt: call.startedAt, endedAt: call.endedAt,
@@ -117,7 +143,7 @@ async function endCall(call, reason) {
     pendingCallHistory.set(call.id, historyRecord);
     scheduleCallHistoryRetry(historyRecord, 0);
   }
-  const event = { type: 'call-ended', callId: call.id, reason: reason || 'ended' };
+  const event = { type: 'call-ended', callId: call.id, reason: finalReason };
   sendJson(socketForUser(call.callerId), event);
   sendJson(socketForUser(call.recipientId), event);
   const roomPeers = rooms.get(call.room) || [];
@@ -145,14 +171,27 @@ function armReconnectExpiry(call) {
   call.reconnectTimer.unref();
 }
 
-function markCallParticipantDisconnected(ws) {
-  const call = calls.get(ws.productCallId);
-  if (!call || call.participantSockets.get(ws.userId) !== ws || !isRecoverableCall(call)) return;
+function markCallParticipantDisconnected(ws, closeDetails) {
+  const callId = ws.productCallId || ws.callId;
+  const call = calls.get(callId);
+  if (!call || !ws.userId) return;
+  const role = callParticipantRole(call, ws.userId);
+  const currentSocket = call.participantSockets.get(ws.userId) === ws;
+  logCallLifecycle('signaling-websocket-closed', { callId: call.id, participantRole: role,
+    currentCallSocket: currentSocket, closeCode: closeDetails && closeDetails.code || null,
+    closeReason: safeCloseReason(closeDetails && closeDetails.reason) });
+  if (!currentSocket) {
+    logCallLifecycle('stale-signaling-socket-close-ignored', { callId: call.id, participantRole: role });
+    return;
+  }
+  if (!isRecoverableCall(call)) return;
   call.participantSockets.delete(ws.userId);
   call.liveParticipants.clear();
   call.status = 'reconnecting';
   const deadline = Date.now() + RECONNECT_GRACE_MS;
   call.reconnectDeadlines.set(ws.userId, deadline);
+  logCallLifecycle('reconnect-grace-started', { callId: call.id, participantRole: role,
+    graceMs: RECONNECT_GRACE_MS, reconnectUntil: deadline });
   armReconnectExpiry(call);
   const peerId = ws.userId === call.callerId ? call.recipientId : call.callerId;
   sendJson(socketForUser(peerId), { type: 'call-reconnecting', callId: call.id,
@@ -168,6 +207,7 @@ async function joinProductCall(ws, call) {
     return;
   }
   const previous = call.participantSockets.get(userId);
+  const wasReconnecting = !!deadline || call.status === 'reconnecting';
   if (previous && previous !== ws) {
     call.liveParticipants.clear();
     call.status = 'reconnecting';
@@ -181,6 +221,10 @@ async function joinProductCall(ws, call) {
   ws.productCallId = call.id;
   ws.callId = call.id;
   joinRoom(ws, call.room);
+  logCallLifecycle(wasReconnecting ? 'participant-rejoined-signaling' : 'participant-joined-signaling', {
+    callId: call.id, participantRole: callParticipantRole(call, userId),
+    remainingGraceMs: deadline ? Math.max(0, deadline - Date.now()) : null
+  });
   sendJson(ws, { type: 'call-session', call: await callView(call, userId) });
 }
 
@@ -682,6 +726,7 @@ async function handleProductMessage(ws, msg) {
     const call = calls.get(String(msg.callId || ''));
     if (!call || expireCallIfDue(call) || !isRecoverableCall(call) || (ws.userId !== call.callerId && ws.userId !== call.recipientId)) return;
     if (call.participantSockets.get(ws.userId) !== ws) return;
+    const recovered = call.status === 'reconnecting' || call.reconnectDeadlines.has(ws.userId);
     call.liveParticipants.add(ws.userId);
     call.reconnectDeadlines.delete(ws.userId);
     armReconnectExpiry(call);
@@ -690,6 +735,8 @@ async function handleProductMessage(ws, msg) {
     if (call.status === 'active' && !call.startedAt) call.startedAt = Date.now();
     const state = { type: 'call-live-state', callId: call.id, status: call.status,
       startedAt: call.startedAt, serverNow: Date.now() };
+    logCallLifecycle('participant-media-connected', { callId: call.id,
+      participantRole: callParticipantRole(call, ws.userId), callStatus: call.status, recovered });
     sendJson(socketForUser(call.callerId), state);
     sendJson(socketForUser(call.recipientId), state);
     return;
@@ -710,9 +757,9 @@ async function handleProductMessage(ws, msg) {
         callerContinuity: call.callerContinuity, recipientContinuity: call.recipientContinuity } });
     } else if (msg.type === 'call-reject' && ws.userId === call.recipientId && call.status === 'ringing') {
       const reason = msg.reason === 'busy' ? 'busy' : 'rejected';
-      await endCall(call, reason);
+      await endCall(call, reason, callParticipantRole(call, ws.userId));
     } else if (msg.type === 'call-end') {
-      await endCall(call, msg.reason || 'ended');
+      await endCall(call, msg.reason || 'ended', callParticipantRole(call, ws.userId));
     }
     return;
   }
@@ -794,9 +841,9 @@ wss.on('connection', function (ws, req) {
     }
   });
 
-  ws.on('close', function () {
+  ws.on('close', function (code, reason) {
     leaveRoom(ws);
-    markCallParticipantDisconnected(ws);
+    markCallParticipantDisconnected(ws, { code, reason });
     if (ws.userId && productSockets.get(ws.userId) === ws) { productSockets.delete(ws.userId); sendPresence(ws.userId, false).catch(error => console.error('[presence] ' + error.message)); }
   });
   ws.on('error', function (err) { console.log('WebSocket error: ' + err.message); });

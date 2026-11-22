@@ -901,6 +901,29 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  function safeDiagnosticReason(reason) {
+    return String(reason || '').replace(/[\r\n\t\x00-\x1f\x7f]/g, ' ')
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+      .replace(/\b(?:bearer\s+)?[A-Za-z0-9_-]{40,}\b/gi, '[redacted-token]')
+      .slice(0, 96);
+  }
+
+  function recordCallLifecycleDiagnostic(eventName, details) {
+    var call = AVC.productCall || {};
+    var payload = Object.assign({ event: eventName, callId: call.id || call.callId || null,
+      participantRole: call.role || 'unknown', at: Date.now() }, details || {});
+    if (payload.closeReason !== undefined) payload.closeReason = safeDiagnosticReason(payload.closeReason);
+    if (payload.reason !== undefined && ['missed', 'rejected', 'busy', 'cancelled',
+        'connection-failed', 'reconnect-timeout', 'ended', 'local-hangup',
+        'signaling-websocket-closed', 'room-full-signal', 'peer-left-signal',
+        'peer-recreated-for-negotiation', 'cleanup-unspecified', 'unspecified'].indexOf(payload.reason) === -1) {
+      payload.reason = 'other';
+    }
+    if (AVC.decisionLog) AVC.decisionLog.recordInputEvent('call-lifecycle', payload);
+    log('Call lifecycle: ' + JSON.stringify(payload));
+  }
+  AVC.recordCallLifecycleDiagnostic = recordCallLifecycleDiagnostic;
+
   function audioTrackInfo(track) {
     if (!track) return 'none';
     var settings = {};
@@ -1315,12 +1338,16 @@
 
   // ---------- Peer connection ----------
 
-  function closePeer(onRecorderFinalized) {
+  function closePeer(onRecorderFinalized, reason) {
+    recordCallLifecycleDiagnostic('peer-close', { reason: reason || 'unspecified',
+      connectionState: pc && pc.connectionState || null, iceState: pc && pc.iceConnectionState || null,
+      recorderActive: !!(asyncRecorder && asyncRecorder.isRecording()) });
     var recorderWasActive = asyncRecorder && asyncRecorder.isRecording();
     if (recorderWasActive || recorderStopping) recorderStopping = true;
     clearTimeout(iceStallTimer);
     clearTimeout(audioCheckTimer);
     if (pc) dumpAudioGraph('peer-close');
+    recordCallLifecycleDiagnostic('handoff-context-invalidated', { reason: reason || 'unspecified' });
     handoff.invalidate();
     stopMonitor();
     if (probeSession) {
@@ -1352,7 +1379,7 @@
   }
 
   function createPeer(isOfferer) {
-    closePeer();
+    closePeer(null, 'peer-recreated-for-negotiation');
     var conn = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     pc = conn;
     if (AVC.probe) {
@@ -1424,10 +1451,12 @@
     };
 
     conn.oniceconnectionstatechange = function () {
+      recordCallLifecycleDiagnostic('ice-state-changed', { iceState: conn.iceConnectionState });
       log('ICE state: ' + conn.iceConnectionState);
     };
 
     conn.onconnectionstatechange = function () {
+      recordCallLifecycleDiagnostic('peer-connection-state-changed', { connectionState: conn.connectionState });
       log('Connection state: ' + conn.connectionState);
       if (conn.connectionState === 'connected') {
         clearTimeout(iceStallTimer);
@@ -1556,15 +1585,16 @@
         break;
       case 'peer-left':
         recordTransferEvent('peer-left', {});
+        recordCallLifecycleDiagnostic('remote-participant-left-signaling-room', {});
         log('Peer left');
-        closePeer();
+        closePeer(null, 'peer-left-signal');
         updateRecordingControls();
         setStatus(AVC.productCall ? 'Peer disconnected; reconnecting…' : 'Peer left. Waiting for the other peer...');
         break;
       case 'room-full':
         log('Room is full (max 2 peers)');
         setStatus('Room is full');
-        cleanup();
+        cleanup('room-full-signal');
         break;
       case 'error':
         log('Server error: ' + msg.message);
@@ -1635,21 +1665,23 @@
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       handleSignal(msg).catch(function (err) { log('Error: ' + err.message); });
     };
-    ws.onclose = function () {
+    ws.onclose = function (event) {
+      recordCallLifecycleDiagnostic('signaling-websocket-closed', { closeCode: event && event.code || null,
+        closeReason: safeDiagnosticReason(event && event.reason), wasClean: !!(event && event.wasClean) });
       log('Signaling closed');
-      cleanup();
+      cleanup('signaling-websocket-closed');
     };
     ws.onerror = function () { log('Signaling error'); };
 
     hangupBtn.disabled = false;
   }
 
-  function cleanup() {
+  function cleanup(reason) {
     var streamToStop = localStream;
     localStream = null;
     closePeer(function () {
       if (streamToStop) streamToStop.getTracks().forEach(function (track) { stopMediaTrack(track, 'call-cleanup'); });
-    });
+    }, reason || 'cleanup-unspecified');
     updateRecordingControls();
     if (ws) {
       var old = ws;
@@ -1664,7 +1696,7 @@
 
   function hangup() {
     log('Hung up');
-    cleanup();
+    cleanup('local-hangup');
     setStatus('Not connected');
     window.dispatchEvent(new CustomEvent('avc:hangup'));
   }

@@ -123,7 +123,7 @@ test('MediaRecorder final chunks wait for durable queue acknowledgement before s
   assert.equal(recorder.isRecording(), false);
 });
 
-test('accepted paired call resolves the same conversation on both peers and queues automatic recording locally', async () => {
+test('ASYNC handoff recording finalizes a nonempty paired chunk while the peer is closing', async () => {
   const context = { window: {}, AVC: {} }; context.window = context;
   for (const file of ['continuity-context.js', 'voice-delivery.js', 'async-recorder.js']) {
     vm.runInNewContext(fs.readFileSync(path.join(clientDir, file), 'utf8'), context, { filename: file });
@@ -141,8 +141,12 @@ test('accepted paired call resolves the same conversation on both peers and queu
     listOutbox: async () => Array.from(records.values()), listInbox: async () => [],
     getOutbox: async id => records.get(id), deleteOutbox: async id => records.delete(id),
     putInbox: async () => {}, getInbox: async () => null, deleteInbox: async () => {} };
-  const fetcher = async () => ({ ok: true, status: 201,
-    json: async () => ({ message: { state: 'accepted', acceptedAt: Date.now() } }) });
+  let uploaded = null;
+  const fetcher = async (url, init) => {
+    uploaded = { url, size: init.body.size, headers: init.headers };
+    return { ok: true, status: 201,
+      json: async () => ({ message: { state: 'accepted', acceptedAt: Date.now() } }) };
+  };
   const delivery = context.AVC.voiceDelivery.create({ store, token: 'device', fetch: fetcher });
   class FakeMediaStream { constructor(tracks) { this.tracks = tracks; } }
   class FakeMediaRecorder {
@@ -153,6 +157,7 @@ test('accepted paired call resolves the same conversation on both peers and queu
   }
   context.window.MediaRecorder = FakeMediaRecorder;
   context.window.MediaStream = FakeMediaStream;
+  context.window.crypto = { randomUUID: () => 'call-recorder-id' };
   context.MediaRecorder = FakeMediaRecorder;
   context.MediaStream = FakeMediaStream;
   context.setTimeout = setTimeout;
@@ -167,15 +172,32 @@ test('accepted paired call resolves the same conversation on both peers and queu
     return persisted;
   }, onEvent: event => recorderEvents.push(event) });
   assert.equal(recorder.start({ getAudioTracks: () => [{ readyState: 'live' }] }), true, JSON.stringify(recorderEvents));
-  const stopped = new Promise((resolve, reject) => recorder.stop(error => error ? reject(error) : resolve()));
-  await stopped;
+  let microphoneReleased = false;
+  const closingPeer = new Promise((resolve, reject) => recorder.stop(error => {
+    if (error) return reject(error);
+    microphoneReleased = true;
+    resolve();
+  }));
+  await closingPeer;
+  assert.equal(microphoneReleased, true, 'media cleanup waits for final chunk persistence');
   assert.equal(records.size, 1);
   await persisted;
   for (let n = 0; n < 40 && records.values().next().value.state !== 'accepted'; n += 1) await new Promise(resolve => setTimeout(resolve, 5));
   const queued = records.values().next().value;
   assert.equal(queued.conversationId, conversationId);
   assert.equal(queued.callId, 'call-accepted-1');
+  assert.equal(queued.id, 'call-recorder-id-1');
+  assert.equal(queued.seq, 1);
+  assert.ok(queued.durationMs > 0);
+  assert.ok(queued.size > 0);
+  assert.equal(queued.size, queued.blob.size);
   assert.equal(queued.state, 'accepted');
+  assert.equal(uploaded.url, '/api/conversations/' + conversationId + '/voice');
+  assert.equal(uploaded.size, queued.size);
+  assert.equal(uploaded.headers['X-AVCP-Message-ID'], queued.id);
+  assert.equal(uploaded.headers['X-AVCP-Seq'], '1');
+  assert.equal(uploaded.headers['X-AVCP-Duration-Ms'], String(queued.durationMs));
+  assert.equal(uploaded.headers['X-AVCP-Mime-Type'], queued.mimeType);
   delivery.stop();
 });
 
@@ -271,8 +293,9 @@ test('recipient saves an incoming message before acknowledging it and deduplicat
   const context = { window: {}, AVC: {} }; context.window = context;
   vm.runInNewContext(fs.readFileSync(path.join(clientDir, 'voice-delivery.js'), 'utf8'), context, { filename: 'voice-delivery.js' });
   const inbox = new Map();
+  const order = [];
   const store = { listOutbox: async () => [], listInbox: async () => Array.from(inbox.values()),
-    getInbox: async id => inbox.get(id) || null, putInbox: async record => inbox.set(record.id, record),
+    getInbox: async id => inbox.get(id) || null, putInbox: async record => { order.push('saved-locally'); inbox.set(record.id, record); },
     deleteOutbox: async () => {}, deleteInbox: async id => inbox.delete(id), putOutbox: async () => {}, getOutbox: async () => null };
   const remote = { id: 'incoming-1', conversationId: 'd'.repeat(64), senderId: 'peer', seq: 1,
     durationMs: 3000, mimeType: 'audio/webm', size: 4, state: 'accepted', acceptedAt: Date.now(),
@@ -281,8 +304,8 @@ test('recipient saves an incoming message before acknowledging it and deduplicat
   const fetcher = async (url, init) => {
     if (url === '/api/voice/outbox') return { ok: true, json: async () => ({ messages: [] }) };
     if (url === '/api/voice/inbox') return { ok: true, json: async () => ({ messages: [remote] }) };
-    if (url.endsWith('/audio')) { downloads += 1; return { ok: true, blob: async () => new Blob(['voice']) }; }
-    if (url.endsWith('/delivered')) { acknowledgements += 1; return { ok: true, json: async () => ({ message: { deliveredAt: Date.now() } }) }; }
+    if (url.endsWith('/audio')) { downloads += 1; order.push('downloaded'); return { ok: true, blob: async () => new Blob(['voice']) }; }
+    if (url.endsWith('/delivered')) { acknowledgements += 1; order.push('acknowledged'); return { ok: true, json: async () => ({ message: { deliveredAt: Date.now() } }) }; }
     throw new Error('Unexpected fetch: ' + url);
   };
   const service = context.AVC.voiceDelivery.create({ store, token: 'recipient-token', fetch: fetcher });
@@ -290,6 +313,9 @@ test('recipient saves an incoming message before acknowledging it and deduplicat
   assert.equal(inbox.get('incoming-1').state, 'delivered');
   assert.equal(downloads, 1);
   assert.equal(acknowledgements, 1);
+  assert.deepEqual(order.slice(0, 3), ['downloaded', 'saved-locally', 'acknowledged']);
+  assert.equal(order.filter(item => item === 'downloaded').length, 1);
+  assert.equal(Object.prototype.hasOwnProperty.call(inbox.get('incoming-1'), 'playedAt'), false);
   await service.syncInbox();
   assert.equal(downloads, 1);
   assert.equal(acknowledgements, 1);

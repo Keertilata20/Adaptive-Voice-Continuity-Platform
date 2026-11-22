@@ -21,6 +21,14 @@ function waitMessage(socket, predicate, description, timeoutMs = 5000) {
   });
 }
 function waitType(socket, type, timeoutMs) { return waitMessage(socket, message => message.type === type, type, timeoutMs); }
+async function waitForOutput(predicate, description, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('Timed out waiting for server output: ' + description);
+}
 async function openSocket(port) {
   const socket = new WebSocket('ws://127.0.0.1:' + port);
   await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
@@ -179,6 +187,12 @@ test('product call sessions recover across refreshes, expire after grace, and en
   await new Promise(resolve => setTimeout(resolve, 1250));
   assert.equal((await api('/api/calls/active', tokenA)).data.call, null);
   assert.equal((await api('/api/calls/active', tokenB)).data.call, null);
+  await waitForOutput(() => output.includes('"event":"call-ended"') && output.includes('"reason":"reconnect-timeout"'), 'reconnect timeout diagnostic');
+  assert.match(output, new RegExp('\\[call-lifecycle\\].*"event":"reconnect-grace-started".*"callId":"' + call.id + '".*"participantRole":"caller"'));
+  assert.match(output, new RegExp('\\[call-lifecycle\\].*"event":"participant-rejoined-signaling".*"callId":"' + call.id + '"'));
+  assert.match(output, new RegExp('\\[call-lifecycle\\].*"event":"participant-media-connected".*"callId":"' + call.id + '".*"recovered":true'));
+  assert.match(output, new RegExp('\\[call-lifecycle\\].*"event":"call-ended".*"callId":"' + call.id + '".*"outcome":"failed".*"reason":"reconnect-timeout"'));
+  assert.match(output, new RegExp('\\[call-lifecycle\\].*"event":"stale-signaling-socket-close-ignored".*"callId":"' + call.id + '"'));
 
   // Explicit End Call is immediate and still notifies both devices.
   const nextCall = await createAndAccept(lobbyA, lobbyB);
@@ -195,4 +209,7 @@ test('product call sessions recover across refreshes, expire after grace, and en
   assert.equal((await endedA).reason, 'ended'); assert.equal((await endedB).reason, 'ended');
   assert.equal((await api('/api/calls/active', tokenA)).data.call, null);
   assert.equal((await api('/api/calls/active', tokenB)).data.call, null);
+  await waitForOutput(() => output.includes('"callId":"' + nextCall.id + '"') &&
+    output.includes('"initiatedBy":"caller"'), 'explicit end reason diagnostic');
+  assert.match(output, new RegExp('\\[call-lifecycle\\].*"event":"call-ended".*"callId":"' + nextCall.id + '".*"outcome":"completed".*"reason":"ended".*"initiatedBy":"caller"'));
 });
