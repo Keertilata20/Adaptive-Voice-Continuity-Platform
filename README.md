@@ -267,5 +267,3 @@ The test command builds the React/TypeScript foundation before running Node test
 - [Phase 2b recorder milestone](voice-continuity/docs/phase2b-local-recorder-2026-11-15.txt) and [transfer prototype/report](voice-continuity/docs/phase2b-transfer-2026-11-15.txt)
 
 ---
-
-This README describes the current implementation and its evidence as of 22 November 2026. Design notes and milestone reports retain their historical status and should be read in date order where implementation evolved.
