@@ -2,6 +2,14 @@
 export type CallPhase = 'idle' | 'incoming' | 'outgoing' | 'connecting' | 'live' | 'reconnecting' | 'ending' | 'ended' | 'failed';
 export type AppliedMode = 'LIVE' | 'ASYNC' | 'unknown';
 export type VoiceDeliveryState = 'queued' | 'sending' | 'accepted' | 'delivered' | 'failed' | 'expired';
+export type ContinuityStatus = 'held' | 'pending' | 'applied' | 'recording' | 'recovering' | 'failed';
+
+export interface ContinuityViewState {
+  decisionId: string | null;
+  policyMode: AppliedMode;
+  status: ContinuityStatus;
+  message: string;
+}
 
 export interface ContactSummary {
   id: string;
@@ -50,6 +58,7 @@ export interface CallViewState {
   peerMode: AppliedMode;
   recording: boolean;
   continuityEnabled: boolean;
+  continuity: ContinuityViewState | null;
   muted: boolean;
 }
 

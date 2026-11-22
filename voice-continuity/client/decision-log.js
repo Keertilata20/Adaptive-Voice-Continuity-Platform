@@ -52,7 +52,7 @@
     eventsDropped = 0;
   }
 
-  function recordTransition(decision, stats, source, metadata) {
+  function recordTransition(decision, stats, source, metadata, runtime) {
     if (!session || !decision || !decision.changed) return;
     addSource(source);
     var t = now();
@@ -70,11 +70,12 @@
       params: clone(decision.params || {}),
       statsSource: source,
       scriptId: simulator.scriptId || null,
-      stats: clone(stats)
+      stats: clone(stats),
+      runtime: clone(runtime || {})
     });
   }
 
-  function recordDecision(decision, stats, source, metadata) {
+  function recordDecision(decision, stats, source, metadata, runtime) {
     if (!session || !decision || !stats) return;
     addSource(source);
     var simulator = metadata || {};
@@ -93,7 +94,8 @@
       diagnostics: clone(decision.diagnostics || {}),
       statsSource: source,
       scriptId: simulator.scriptId || null,
-      stats: clone(stats)
+      stats: clone(stats),
+      runtime: clone(runtime || {})
     });
   }
 

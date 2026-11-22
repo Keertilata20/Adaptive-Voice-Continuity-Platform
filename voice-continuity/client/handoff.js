@@ -15,6 +15,7 @@
     var generation = 0;
     var policyMode = 'LIVE';
     var policySource = 'real';
+    var policyDecisionId = null;
     var overrideMode = null;
     var desiredMode = 'LIVE';
     var appliedMode = 'UNAVAILABLE';
@@ -28,6 +29,7 @@
       return {
         policyMode: policyMode,
         policySource: policySource,
+        policyDecisionId: policyDecisionId,
         overrideMode: overrideMode,
         desiredMode: desiredMode,
         appliedMode: appliedMode,
@@ -75,25 +77,29 @@
       var expectedGeneration = generation;
       var queuedMode = desiredMode;
       var queuedSource = overrideMode ? 'verify' : policySource;
+      var queuedDecisionId = policyDecisionId;
       var attemptedMode = queuedMode;
       var attemptedSource = queuedSource;
+      var attemptedDecisionId = queuedDecisionId;
       lastQueuedMode = queuedMode;
       pendingCount += 1;
       error = null;
       failedMode = null;
-      onEvent('transition-pending', { desiredMode: desiredMode, source: queuedSource });
+      onEvent('transition-pending', { desiredMode: desiredMode, source: queuedSource, decisionId: queuedDecisionId });
       render();
 
       var job = queue.then(function () {
         if (!isCurrent(expectedContext, expectedGeneration)) return false;
         var targetMode = desiredMode;
         var targetSource = overrideMode ? 'verify' : policySource;
+        var targetDecisionId = policyDecisionId;
         attemptedMode = targetMode;
         attemptedSource = targetSource;
+        attemptedDecisionId = targetDecisionId;
         if (targetMode === appliedMode) return true;
         var previousMode = appliedMode;
         return Promise.resolve(beforeApply(targetMode, previousMode, {
-          source: targetSource, context: expectedContext
+          source: targetSource, context: expectedContext, decisionId: targetDecisionId
         })).then(function () {
           if (!isCurrent(expectedContext, expectedGeneration)) return false;
           var track = expectedContext.micTrack;
@@ -105,10 +111,12 @@
           }
           var replacement = targetMode === 'ASYNC' ? null : track;
           onEvent('replaceTrack-start', { mode: targetMode, source: targetSource,
+            decisionId: targetDecisionId,
             trackId: replacement ? replacement.id : null,
             trackReadyState: replacement ? replacement.readyState : null, at: Date.now() });
           return expectedContext.sender.replaceTrack(replacement).then(function (result) {
             onEvent('replaceTrack-complete', { mode: targetMode, source: targetSource,
+              decisionId: targetDecisionId,
               trackId: replacement ? replacement.id : null,
               trackReadyState: replacement ? replacement.readyState : null, at: Date.now() });
             return result;
@@ -120,12 +128,12 @@
           error = null;
           failedMode = null;
           try {
-            onApplied(targetMode, { source: targetSource, context: expectedContext });
+            onApplied(targetMode, { source: targetSource, context: expectedContext, decisionId: targetDecisionId });
           } catch (callbackError) {
             onEvent('applied-callback-error', { mode: targetMode,
               message: callbackError && callbackError.message ? callbackError.message : String(callbackError) });
           }
-          onEvent('transition-applied', { mode: targetMode, source: targetSource });
+          onEvent('transition-applied', { mode: targetMode, source: targetSource, decisionId: targetDecisionId });
           render();
           return true;
         });
@@ -136,8 +144,8 @@
           error = message;
           failedMode = attemptedMode;
         }
-        onEvent('transition-failed', { mode: attemptedMode, source: attemptedSource, message: message });
-        try { onFailure(attemptedMode, appliedMode, err, { source: attemptedSource, context: expectedContext }); }
+        onEvent('transition-failed', { mode: attemptedMode, source: attemptedSource, decisionId: attemptedDecisionId, message: message });
+        try { onFailure(attemptedMode, appliedMode, err, { source: attemptedSource, context: expectedContext, decisionId: attemptedDecisionId }); }
         catch (callbackError) { onEvent('failure-callback-error', { message: callbackError.message || String(callbackError) }); }
         render();
         return false;
@@ -159,6 +167,7 @@
       context = nextContext || null;
       policyMode = 'LIVE';
       policySource = 'real';
+      policyDecisionId = null;
       overrideMode = null;
       desiredMode = 'LIVE';
       appliedMode = context ? 'LIVE' : 'UNAVAILABLE';
@@ -177,6 +186,7 @@
       context = null;
       policyMode = 'LIVE';
       policySource = 'real';
+      policyDecisionId = null;
       overrideMode = null;
       desiredMode = 'LIVE';
       appliedMode = 'UNAVAILABLE';
@@ -195,10 +205,11 @@
       return true;
     }
 
-    function setPolicyMode(mode, source) {
+    function setPolicyMode(mode, source, decisionId) {
       if (mode !== 'LIVE' && mode !== 'ASYNC') return Promise.resolve(false);
       policyMode = mode;
       policySource = source || 'real';
+      policyDecisionId = decisionId || null;
       setDesired();
       render();
       return reconcile();

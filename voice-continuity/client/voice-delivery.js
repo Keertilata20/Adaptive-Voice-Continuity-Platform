@@ -35,6 +35,7 @@
       }
       const message = {
         id: chunk.chunkId, conversationId: conversation.conversationId, callId: conversation.callId || null,
+        continuityDecisionId: conversation.continuityDecisionId || null,
         seq: chunk.seq, durationMs: chunk.durationMs, mimeType: chunk.mimeType,
         size: chunk.size, blob: chunk.blob, createdAt: chunk.tStart || Date.now(),
         senderName: conversation.senderName || '', recipientName: conversation.recipientName || '',

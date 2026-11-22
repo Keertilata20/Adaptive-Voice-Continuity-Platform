@@ -38,7 +38,7 @@
         startedAt: active.startedAt || null, serverClockOffset: active.serverClockOffset || 0,
         mediaHealthy: active.mediaConnected === true,
         appliedMode: appliedMode, peerMode: peerMode, recording: recordingActive,
-        continuityEnabled: active.continuityEnabled === true, muted: muted };
+        continuityEnabled: active.continuityEnabled === true, continuity: active.continuity || null, muted: muted };
     }
     return { serverConnection: socket && socket.readyState === WebSocket.OPEN ? 'online' : 'offline',
       profileName: AVC.productUserName || localStorage.getItem(nameKey) || null,
@@ -157,6 +157,15 @@
   function startVoiceDelivery() {
     if (delivery || !AVC.voiceStore || !AVC.voiceDelivery) return;
     delivery = AVC.voiceDelivery.create({ store: AVC.voiceStore, token: token, onChange: function (event) {
+      var message = event && event.message || {};
+      if (AVC.decisionLog && (event.type === 'outbox-updated' || event.type === 'inbox-updated') && message.id) {
+        AVC.decisionLog.recordInputEvent('voice-delivery-state', {
+          decisionId: message.continuityDecisionId || null,
+          event: event.type, messageId: message.id, conversationId: message.conversationId || null,
+          state: message.state || null, acceptedAt: message.acceptedAt || null,
+          deliveredAt: message.deliveredAt || null, lastError: message.lastError || null
+        });
+      }
       if (event.type === 'storage-error') toast('Voice queue storage error: ' + (event.message && event.message.lastError || 'check browser storage'));
       if (event.type === 'network-error') $('productCallState').textContent = 'Voice delivery will retry when this device reconnects.';
       renderTimeline();
@@ -625,31 +634,57 @@
   });
   window.addEventListener('avc:applied-mode', function (event) {
     if (!active) return;
-    appliedMode = event.detail && event.detail.mode || appliedMode;
-    $('callLocalMode').textContent = 'You → ' + active.person.displayName + ': ' + event.detail.mode;
+    var details = event.detail || {};
+    appliedMode = details.mode || appliedMode;
+    if (!active.continuity || !active.continuity.decisionId || !details.decisionId || active.continuity.decisionId === details.decisionId) {
+      if (!(active.continuity && active.continuity.status === 'failed' && active.continuity.decisionId === details.decisionId)) {
+        active.continuity = { decisionId: details.decisionId || active.continuity && active.continuity.decisionId || null,
+          policyMode: details.mode || appliedMode, status: details.mode === 'LIVE' ? 'applied' : (recordingActive ? 'recording' : 'pending'),
+          message: details.mode === 'LIVE' ? 'Live audio is restored. Any saved voice notes will keep sending.' :
+            recordingActive ? 'Live audio is paused. Recording voice notes while the connection recovers.' : 'Live audio is paused while voice notes start.' };
+      }
+    }
+    $('callLocalMode').textContent = 'You → ' + active.person.displayName + ': ' + details.mode;
     $('productCallState').textContent = event.detail.mode === 'ASYNC' ?
       'Live audio is paused. Recording short voice chunks for delivery; chunk boundaries may have small gaps.' :
       'LIVE audio restored. Any pending voice chunks will keep delivering.';
     refreshAudioSettings();
     publishProductState(false);
   });
-  window.addEventListener('avc:recording-state', function (event) { recordingActive = !!event.detail; $('recordingLive').classList.toggle('show', recordingActive && !!active); refreshAudioSettings(); publishProductState(false); });
+  window.addEventListener('avc:recording-state', function (event) {
+    recordingActive = !!event.detail;
+    $('recordingLive').classList.toggle('show', recordingActive && !!active);
+    if (active && active.continuity && appliedMode === 'ASYNC' && recordingActive) {
+      active.continuity.status = 'recording';
+      active.continuity.message = 'Live audio is paused. Recording voice notes while the connection recovers.';
+    }
+    refreshAudioSettings(); publishProductState(false);
+  });
   window.addEventListener('avc:policy-proposal', function (event) {
     if (!active) return;
-    if (event.detail.mode === 'ASYNC' && !event.detail.continuityEnabled) {
-      $('productCallState').textContent = 'Network degraded. Voice recording is off because one or both participants did not consent; AVCP is keeping the LIVE track attached.';
-    } else if (event.detail.mode === 'ASYNC' && event.detail.blocked) {
-      $('productCallState').textContent = 'Continuity unavailable. AVCP is recovering the LIVE audio path.';
-    } else if (event.detail.source === 'real' && event.detail.mode === 'ASYNC' && event.detail.applied !== 'ASYNC') {
-      $('productCallState').textContent = 'Network degraded. Applying the ASYNC handoff…';
-    } else if (event.detail.source === 'real' && event.detail.mode === 'LIVE' && event.detail.applied === 'ASYNC') {
-      $('productCallState').textContent = 'Network recovered. Saving the final chunk before restoring LIVE audio…';
-    }
+    var detail = event.detail || {};
+    if (detail.source !== 'real') return;
+    var status = 'pending', message = 'AVCP is applying a voice continuity change.';
+    if (detail.outcome === 'held-consent') { status = 'held'; message = 'Connection is unstable. Automatic voice notes are off because both people have not agreed.'; }
+    else if (detail.outcome === 'held-storage') { status = 'held'; message = 'Connection is unstable. Voice-note storage is not ready, so live audio is staying on.'; }
+    else if (detail.outcome === 'held-safety') { status = 'held'; message = 'Connection is unstable. AVCP is keeping live audio on while it recovers safely.'; }
+    else if (detail.outcome === 'unavailable') { status = 'failed'; message = 'AVCP could not connect the voice continuity service. Live audio is unchanged.'; }
+    else if (detail.outcome === 'failed') { status = 'failed'; message = 'AVCP could not change the call audio mode. Live audio is unchanged.'; }
+    else if (detail.mode === 'LIVE' && detail.applied === 'ASYNC') { status = 'recovering'; message = 'Connection recovered. Saving the current voice note before live audio returns.'; }
+    else if (detail.mode === 'ASYNC' && detail.applied === 'ASYNC' && recordingActive) { status = 'recording'; message = 'Live audio is paused. Recording voice notes while the connection recovers.'; }
+    else if (detail.mode === 'ASYNC' && detail.applied !== 'ASYNC') { status = 'pending'; message = 'Connection is unstable. Switching to voice notes…'; }
+    else if (detail.mode === 'LIVE' && detail.applied === 'LIVE' && !detail.transitionPending) { status = 'applied'; message = 'Live audio is active. Saved voice notes will keep sending.'; }
+    active.continuity = { decisionId: detail.decisionId || null, policyMode: detail.mode || 'unknown', status: status, message: message };
+    $('productCallState').textContent = message;
+    publishProductState(false);
   });
   window.addEventListener('avc:continuity-error', function (event) {
     if (!active) return;
-    $('productCallState').textContent = String(event.detail || 'Voice continuity could not start.');
-    toast(String(event.detail || 'Voice continuity could not start.'));
+    var message = String(event.detail || 'Voice continuity could not start.');
+    active.continuity = { decisionId: active.continuity && active.continuity.decisionId || null,
+      policyMode: appliedMode, status: 'failed', message: message };
+    $('productCallState').textContent = message;
+    toast(message);
     publishProductState(false);
   });
   window.addEventListener('avc:hangup', function () { if (active && !suppressNextHangup) endProductCall('ended', false); });
