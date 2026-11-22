@@ -83,36 +83,23 @@ The HTTPS tunnel or web host carries the application, signaling, and voice-messa
 ### Call and continuity lifecycle
 
 ```mermaid
-sequenceDiagram
-  autonumber
-  participant A as Sender A browser
-  participant S as AVCP Node service
-  participant B as Peer B browser
-  participant P as Local policy + handoff
-  participant Q as IndexedDB outbox
-
-  A->>S: Authenticated call request / signaling
-  S-->>B: Ring; coordinate accept / reject / busy / cancel
-  A->>B: WebRTC audio + 5 Hz unordered probe channel
-  B-->>A: WebRTC audio + 5 Hz unordered probe channel
-  loop Approximately once per second
-    A->>P: networkStats v1 for A → B direction
-    P->>P: Propose LIVE or ASYNC
-  end
-  alt Applied ASYNC transition
-    P->>A: replaceTrack(null) succeeds
-    A->>A: Record microphone into short WebM/Opus chunks
-    A->>Q: Persist each stable-ID chunk locally
-    Q->>S: Authenticated, idempotent upload with retry
-    S-->>Q: Accepted by server
-    B->>S: Poll inbox; fetch audio
-    S-->>B: Message metadata + audio bytes
-    B->>B: Save locally, then acknowledge delivery
-    B->>S: Delivered receipt
-  else Applied LIVE return
-    P->>A: Stop recorder; await final chunk persistence
-    P->>A: Restore microphone with replaceTrack(track)
-  end
+flowchart TD
+  CALL[Authenticated call request] --> RING[Server coordinates ring and accept, reject, busy, or cancel]
+  RING --> LIVE[WebRTC audio and 5 Hz probe channel in both directions]
+  LIVE --> SAMPLE[Each browser samples networkStats v1 about once per second]
+  SAMPLE --> POLICY[Local policy proposes LIVE or ASYNC]
+  POLICY -->|No transition| LIVE
+  POLICY -->|Apply ASYNC| PAUSE[replaceTrack null succeeds]
+  PAUSE --> RECORD[Record microphone into short WebM/Opus chunks]
+  RECORD --> QUEUE[Persist each stable-ID chunk in IndexedDB]
+  QUEUE --> UPLOAD[Authenticated idempotent upload with retry]
+  UPLOAD --> ACCEPTED[Server accepts and stores message]
+  ACCEPTED --> INBOX[Peer polls inbox and fetches audio]
+  INBOX --> SAVE[Peer saves locally, then acknowledges delivery]
+  SAVE --> RECEIPT[Server records delivered receipt]
+  POLICY -->|Apply LIVE return| FINAL[Stop recorder and persist final chunk]
+  FINAL --> RESTORE[Restore microphone with replaceTrack]
+  RESTORE --> LIVE
 ```
 
 Each participant evaluates and applies a mode for **its own outgoing direction**. The two directions can therefore differ. A policy proposal and an applied mode are separate states: the UI/logs should treat a transition as applied only after the local media-track operation succeeds. Simulated samples are dry-run and do not change the real call.
