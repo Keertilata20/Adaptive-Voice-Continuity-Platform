@@ -93,7 +93,8 @@ sequenceDiagram
 
   A->>S: Authenticated call request / signaling
   S-->>B: Ring; coordinate accept / reject / busy / cancel
-  A<->>B: WebRTC audio + 5 Hz unordered probe channel
+  A->>B: WebRTC audio + 5 Hz unordered probe channel
+  B-->>A: WebRTC audio + 5 Hz unordered probe channel
   loop Approximately once per second
     A->>P: networkStats v1 for A → B direction
     P->>P: Propose LIVE or ASYNC
