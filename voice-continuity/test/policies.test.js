@@ -71,6 +71,58 @@ test('P1 keeps its three-bad / five-good persistence behavior', () => {
   assert.equal(p1.getMode(sample({ rttMs: 50, loss: 0 }), []), 'LIVE');
 });
 
+test('P1 configuration remains unchanged', () => {
+  const p1 = loadPolicies().policies['p1-naive'];
+  assert.deepEqual(JSON.parse(JSON.stringify(p1.params)), {
+    lossThreshold: 0.05,
+    rttThresholdMs: 300,
+    probeStaleMs: 1500,
+    recoveryLossThreshold: 0.02,
+    recoveryRttThresholdMs: 200,
+    degradeSamples: 3,
+    recoverSamples: 5
+  });
+});
+
+test('P1 uses fresh forward loss and requires three consecutive degraded samples', () => {
+  const p1 = loadPolicies().policies['p1-naive'];
+  p1.reset('LIVE');
+  assert.equal(evaluate(p1, 3, { loss: 0, rttMs: 50 }), 'LIVE');
+  p1.reset('LIVE');
+  assert.equal(evaluate(p1, 2, { loss: 0.06, rttMs: 50 }), 'LIVE');
+  assert.equal(p1.getMode(sample({ loss: 0.06, rttMs: 50 }), []), 'ASYNC');
+});
+
+test('P1 stale probe round-trip loss cannot trigger forward-loss degradation', () => {
+  const p1 = loadPolicies().policies['p1-naive'];
+  p1.reset('LIVE');
+  const stale = { sinceEchoMs: 5000, loss: 0, rttMs: 50, timeoutLoss: 0.16 };
+  assert.equal(evaluate(p1, 3, stale), 'LIVE');
+  const diagnostics = p1.getDiagnostics();
+  assert.equal(diagnostics.reason, 'measurement-unavailable');
+  assert.equal(diagnostics.measurementSource, 'stale-probe-unavailable');
+  assert.equal(diagnostics.measurements.loss, null);
+  assert.equal(diagnostics.measurements.rttMs, null);
+});
+
+test('P1 unavailable stale samples do not count toward degradation or recovery', () => {
+  const p1 = loadPolicies().policies['p1-naive'];
+  p1.reset('LIVE');
+  assert.equal(evaluate(p1, 2, { loss: 0.06, rttMs: 50 }), 'LIVE');
+  assert.equal(p1.getMode(sample({ loss: null, rttMs: null, sinceEchoMs: 5000,
+    timeoutLoss: 0.16 }), []), 'LIVE');
+  assert.equal(p1.getDiagnostics().reason, 'measurement-unavailable');
+  assert.equal(evaluate(p1, 2, { loss: 0.06, rttMs: 50 }), 'LIVE');
+  assert.equal(p1.getMode(sample({ loss: 0.06, rttMs: 50 }), []), 'ASYNC');
+
+  p1.reset('ASYNC');
+  assert.equal(evaluate(p1, 4, { loss: 0, rttMs: 50 }), 'ASYNC');
+  assert.equal(p1.getMode(sample({ loss: null, rttMs: null, sinceEchoMs: 5000,
+    timeoutLoss: 0.16 }), []), 'ASYNC');
+  assert.equal(evaluate(p1, 4, { loss: 0, rttMs: 50 }), 'ASYNC');
+  assert.equal(p1.getMode(sample({ loss: 0, rttMs: 50 }), []), 'LIVE');
+});
+
 test('P2 remains LIVE under normal measurements and adapts boundaries to a healthy baseline', () => {
   const p2 = loadPolicies().policies['p2-dam'];
   p2.reset('LIVE');

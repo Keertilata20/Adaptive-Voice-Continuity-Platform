@@ -46,10 +46,10 @@
     if (networkStats && networkStats.probe && networkStats.probe.open) {
       var probe = networkStats.probe;
       if (typeof probe.sinceEchoMs === 'number' && probe.sinceEchoMs > PARAMS.probeStaleMs) {
-        // Echo silence is evidence only when the timeout window also records
-        // missing round trips; this catches outages without using stale RTT.
-        loss = probe.lossRoundTrip;
-        source = typeof loss === 'number' ? 'probe-timeout-loss' : 'stale-probe-unavailable';
+        // P1 is directional: stale probe echoes cannot supply forward loss.
+        // Leave the sample unavailable rather than treating round-trip timeout
+        // rate as forward loss or using stale RTT.
+        source = 'stale-probe-unavailable';
       } else {
         loss = probe.lossFwd;
         rtt = probe.rttMedianMs !== null ? probe.rttMedianMs : probe.rttMs;
