@@ -222,8 +222,9 @@ test('simulated proposals stay out of the automatic handoff path', () => {
   const simulatedBranch = branch.slice(0, branch.indexOf('} else {'));
   const realBranch = branch.slice(branch.indexOf('} else {'));
   assert.match(simulatedBranch, /simulatedProposal = decision\.mode/);
+  assert.match(simulatedBranch, /outcome = 'dry-run'/);
   assert.doesNotMatch(simulatedBranch, /handoff\.setPolicyMode/);
-  assert.match(realBranch, /handoff\.setPolicyMode\(decision\.mode, 'real'\)/);
+  assert.match(realBranch, /handoff\.setPolicyMode\(decision\.mode, 'real', decisionId\)/);
 });
 
 test('real P2 proposals reach handoff, which reports applied state only after replaceTrack succeeds', async () => {
