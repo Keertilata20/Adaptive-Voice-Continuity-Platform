@@ -112,6 +112,30 @@ flowchart TD
 
 Each participant evaluates and applies a mode for **its own outgoing direction**. The two directions can therefore differ. A policy proposal and an applied mode are separate states: the UI/logs should treat a transition as applied only after the local media-track operation succeeds. Simulated samples are dry-run and do not change the real call.
 
+## Technology stack
+
+The stack combines a browser-native real-time media path with a small Node service for identity, coordination, and durable voice-message exchange.
+
+![React](https://img.shields.io/badge/React-UI-61DAFB?logo=react&logoColor=20232A)
+![TypeScript](https://img.shields.io/badge/TypeScript-Contracts-3178C6?logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-Frontend%20build-646CFF?logo=vite&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-HTTP%20and%20signaling-339933?logo=nodedotjs&logoColor=white)
+![WebRTC](https://img.shields.io/badge/WebRTC-Media%20and%20probe-EA4335)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Optional%20data%20store-4169E1?logo=postgresql&logoColor=white)
+
+| Layer | Technologies | How AVCP uses them |
+| --- | --- | --- |
+| Product interface | React, React Router, TypeScript, CSS custom properties | Renders the product screens and routes. Typed contracts and a service adapter connect the UI to the persistent communications runtime. |
+| Frontend tooling | Vite | Development server, React integration, TypeScript build checks, and static production build. |
+| Calling and signaling | Browser WebRTC APIs, `RTCPeerConnection`, ICE/STUN, WebSocket (`ws`) | WebRTC carries peer-to-peer audio and the low-rate probe channel. The Node service coordinates call state and relays SDP/ICE signaling. |
+| Network adaptation | `RTCPeerConnection.getStats()`, data-channel probes, P1/P2/P3 JavaScript modules | Samples outbound path quality and applies a selected policy to the local send direction. |
+| Voice continuity | `MediaRecorder`, IndexedDB, authenticated HTTP APIs | Records short chunks, saves them locally before upload, retries delivery, and stores recipient receipts. |
+| Service and persistence | Node.js HTTP server, PostgreSQL (`pg`, optional), JSON/filesystem repositories | Serves the app and APIs. PostgreSQL stores account/product records when configured; audio bytes remain filesystem-backed. |
+| Account email | Nodemailer and SMTP configuration | Sends account verification and password-reset messages when PostgreSQL-backed accounts are enabled. |
+| Verification | Node.js built-in test runner | Exercises server, policy, continuity, persistence, and bridge behavior; it does not replace browser/device testing. |
+
+The repository does not use a separate media server, frontend state framework, or production TURN service. WebRTC media is direct when ICE can establish a peer path; the Node service handles signaling and asynchronous message delivery.
+
 ## Measurement contract and policies
 
 The monitor samples `RTCPeerConnection.getStats()` approximately once per second and emits `networkStats v1`. Units are milliseconds and loss fractions in `[0,1]`; unavailable values are `null`. The contract carries connection state, outbound RTCP feedback, inbound informational measurements, ICE candidate-pair measurements, current send mode, and probe measurements. RTCP freshness is based on counter advancement, not just a report timestamp. The probe channel sends small unordered, zero-retransmit messages every 200 ms (5 Hz), providing directional loss and RTT observations even while audio is paused.
