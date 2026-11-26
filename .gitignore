@@ -7,8 +7,11 @@
 # Microsoft Word lock files
 ~$*.docx
 
-# Intermediate report exports; keep the approved Final report trackable
-/AVCP_Engineering_Project_I_Report_Final.docx
+# Superseded/intermediate report drafts; keep the current Final DOCX/PDF trackable
+/AVCP_Engineering_Project_I_Report_Consolidated.docx
+/AVCP_Engineering_Project_I_Report_Consolidated.pdf
+/AVCP_Engineering_Project_I_Report_Refined.docx
+/AVCP_Engineering_Project_I_Report_Reflowed.docx
 /AVCP_Engineering_Project_I_Report_Updated.docx
 
 # Local presentation build previews, candidates and validation artifacts
